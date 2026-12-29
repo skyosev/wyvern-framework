@@ -132,6 +132,15 @@ test('combines conditions as SQL does', async () => {
   })
 })
 
+test('cannot be made outside a scope', async () => {
+  const problem = { message: 'Post.query() was called outside a request, a command and a test.' }
+
+  assert.throws(() => Post.query(), problem)
+  await inCommand(app, async () => {
+    assert.equal(await Post.query().count(), 0)
+  })
+})
+
 test('does not reach another row with orWhere', async () => {
   await inCommand(app, async () => {
     await addPosts('a', 'b', 'c')

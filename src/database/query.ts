@@ -1,7 +1,8 @@
 import { sql } from 'kysely'
 import type { RawBuilder } from 'kysely'
 import { abort } from '../errors.ts'
-import { request, scopes } from '../scope.ts'
+import { currentScope, request } from '../scope.ts'
+import type { Scope } from '../scope.ts'
 import { columnName, columnNames, modelFrom, parseWholeNumber, readInteger, writeValue } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
@@ -148,7 +149,7 @@ interface Selection {
 
 export class Query<M, R> extends Conditions<M, R> {
   readonly #model: ModelDefinition
-  readonly #madeIn = scopes.getStore()?.transaction
+  readonly #madeIn: Scope['transaction']
   readonly #relations = new Set<string>()
   readonly #order: Expression[] = []
   #isOrderedById = false
@@ -157,6 +158,8 @@ export class Query<M, R> extends Conditions<M, R> {
   constructor(model: ModelClass) {
     super(model)
     this.#model = model as ModelDefinition
+    // A query changes itself, so one that is shared between requests would collect the conditions of all of them.
+    this.#madeIn = currentScope(`${this.#model.name}.query()`).transaction
   }
 
   /** The name of the class of the models. */
