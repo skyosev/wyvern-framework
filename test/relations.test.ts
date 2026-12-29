@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
+import { schema } from '../src/database/schema.ts'
+import { id, integer, model } from '../src/index.ts'
 import { addPost, addUser, createTables, databaseApp, inCommand, ownDatabase, recordStatements } from './database.ts'
 import { errorOf } from './helpers.ts'
 import { Comment } from './types/comment.ts'
@@ -167,5 +169,48 @@ test('filters by a relationship to the same table', async () => {
     ])
     const twoLevels = Comment.query().whereHas('replies', (first) => first.whereHas('replies'))
     assert.deepEqual(await idsWhere(twoLevels), [x.id])
+  })
+})
+
+test('filters a table whose name ends with a number', async () => {
+  class Item extends model('items', { id: id(), boxId: integer() }) {}
+  class Box extends model('items_1', { id: id() }) {
+    get items() {
+      return this.hasMany(Item, 'boxId')
+    }
+  }
+
+  await inCommand(app, async () => {
+    await schema.create('items_1', (table) => table.id())
+    await schema.create('items', (table) => {
+      table.id()
+      table.bigint('box_id')
+    })
+    const full = await Box.create({})
+    await Box.create({})
+    await Item.create({ boxId: full.id })
+    await Item.create({ boxId: full.id })
+
+    assert.deepEqual(idsOf(await Box.query().whereHas('items').get()), [full.id])
+  })
+})
+
+test('filters a table with the longest name that Postgres keeps', async () => {
+  const longestName = 'n'.repeat(63)
+  class Branch extends model(longestName, { id: id(), parentId: integer().nullable() }) {
+    get children() {
+      return this.hasMany(Branch, 'parentId')
+    }
+  }
+
+  await inCommand(app, async () => {
+    await schema.create(longestName, (table) => {
+      table.id()
+      table.bigint('parent_id').nullable()
+    })
+    const parent = await Branch.create({})
+    await Branch.create({ parentId: parent.id })
+
+    assert.deepEqual(idsOf(await Branch.query().whereHas('children').get()), [parent.id])
   })
 })

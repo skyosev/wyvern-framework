@@ -38,8 +38,7 @@ export class Conditions<M, R> {
   constructor(model: ModelClass, level = 0) {
     this.#model = model as ModelDefinition
     this.#level = level
-    // A relationship can lead to a table that the query already reads, so each level has a name of its own.
-    this.#alias = level === 0 ? this.#model.table : `${this.#model.table}_${level}`
+    this.#alias = aliasOf(level)
   }
 
   where<K extends keyof R>(column: K, value: R[K]): this
@@ -272,12 +271,20 @@ export class Query<M, R> extends Conditions<M, R> {
     const others = expressionOf(this)
     const all = [own, others && sql`(${others})`].filter((expression) => expression !== undefined)
     const where = all.length === 0 ? sql`` : sql`where ${sql.join(all, sql` and `)}`
-    return sql`from ${sql.id(this.#model.table)} ${where}`
+    return sql`from ${sql.id(this.#model.table)} as ${sql.id(aliasOf(0))} ${where}`
   }
 
   #run(statement: Statement) {
     return currentDatabase().run(statement, this.#madeIn)
   }
+}
+
+/**
+ * A relationship can lead to a table that the query already reads, so each level has a name of its own. The name of the
+ * table is not in it: another table can have the longer name, and Postgres cuts a long one off without an error.
+ */
+function aliasOf(level: number): string {
+  return `t${level}`
 }
 
 function limitedTo(limit: number | undefined): Expression {
