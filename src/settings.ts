@@ -77,7 +77,9 @@ export function readSettings(system: System): Settings {
 function namesPostgresDatabase(url: string): boolean {
   if (!/^postgres(ql)?:\/\//.test(url)) return false
   try {
-    return Boolean(parseIntoClientConfig(url).database)
+    const { database } = parseIntoClientConfig(url)
+    // A / in the password ends the host early, and the name then holds the rest of the password, up to and past the @.
+    return Boolean(database) && !database?.includes('@')
   } catch {
     return false
   }

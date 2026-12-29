@@ -70,6 +70,7 @@ const wrongDatabaseUrls = [
   'postgres://a:secret-42@[bad/db',
   'postgres://a:secret-42@h/db?port=abc',
   'postgres://a:secret-42#x@h/b',
+  'postgres://a:42/secret-42@h/db',
 ]
 
 test('names DATABASE_URL without its value', () => {
