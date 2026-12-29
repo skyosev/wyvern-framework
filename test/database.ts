@@ -11,11 +11,11 @@ import type { AppParts, LogEntry } from './helpers.ts'
 import { Post } from './types/post.ts'
 import { User } from './types/user.ts'
 
-const SERVER = process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@127.0.0.1:55432/laravel'
+const SERVER = process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@127.0.0.1:55432/wyvern'
 
 /** A new database, and a client that sees it from outside the application. */
 export async function ownDatabase(): Promise<{ url: string; client: pg.Client; name: string }> {
-  const name = `laravel_framework_${randomBytes(4).toString('hex')}`
+  const name = `wyvern_framework_${randomBytes(4).toString('hex')}`
   await queryOnce(SERVER, `create database ${name}`)
   const url = urlOf(name)
   const client = await connected(url)

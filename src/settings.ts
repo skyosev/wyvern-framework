@@ -56,13 +56,13 @@ export function readSettings(system: System): Settings {
     if (url === undefined || namesPostgresDatabase(url)) return url
     // The value is left out, because it holds the password.
     throw new Error(
-      'DATABASE_URL must be a URL with the name of a database, such as postgres://user:password@127.0.0.1/laravel. ' +
+      'DATABASE_URL must be a URL with the name of a database, such as postgres://user:password@127.0.0.1/wyvern. ' +
         'A character such as # in the password is written in its encoded form, %23.',
     )
   }
 
   return {
-    appName: read('APP_NAME', 'Laravel'),
+    appName: read('APP_NAME', 'Wyvern'),
     appEnv: read('APP_ENV', 'production'),
     appKey: values.APP_KEY || undefined,
     appDebug: readBoolean('APP_DEBUG', 'false'),

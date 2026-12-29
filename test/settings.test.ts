@@ -14,7 +14,7 @@ test('uses the defaults without any setting', () => {
 
   assert.equal(appUrl.origin, 'http://localhost')
   assert.deepEqual(others, {
-    appName: 'Laravel',
+    appName: 'Wyvern',
     appEnv: 'production',
     appKey: undefined,
     appDebug: false,
@@ -35,8 +35,8 @@ test('lets the environment win over .env', () => {
 
 test('treats an empty value as not set', () => {
   assert.equal(settingsOf('APP_KEY=').appKey, undefined)
-  assert.equal(settingsOf('APP_NAME=').appName, 'Laravel')
-  assert.equal(settingsOf('APP_NAME=file', { APP_NAME: '' }).appName, 'Laravel')
+  assert.equal(settingsOf('APP_NAME=').appName, 'Wyvern')
+  assert.equal(settingsOf('APP_NAME=file', { APP_NAME: '' }).appName, 'Wyvern')
 })
 
 test('does not read the next line as the value of a key with only a space', () => {

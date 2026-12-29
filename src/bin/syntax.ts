@@ -14,7 +14,7 @@ const LONGEST_FILE_LIST = 64 * 1024 * 1024
 const root = realpathSync(process.cwd())
 
 const [project] = process.argv.slice(2)
-if (project === undefined) stop('Usage: laravel-syntax <tsconfig>')
+if (project === undefined) stop('Usage: wyvern-syntax <tsconfig>')
 
 const files = await listFiles(project)
 if (files.length === 0) stop(`${project} names no TypeScript file in ${root}.`)

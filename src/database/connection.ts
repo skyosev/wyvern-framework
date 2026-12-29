@@ -145,7 +145,7 @@ function assertOpen({ signal, state }: Scope): void {
 let savepointCount = 0
 
 async function inSavepoint<T>(outer: TransactionHandle, run: (handle: TransactionHandle) => Promise<T>): Promise<T> {
-  const name = `laravel_${++savepointCount}`
+  const name = `wyvern_${++savepointCount}`
   const handle: TransactionHandle = await outer.savepoint(name).execute()
   try {
     const result = await run(handle)
@@ -231,7 +231,7 @@ export function currentDatabase(): Database {
 export function connectionOptions(app: App): ConnectionOptions {
   const { databaseUrl } = app.settings
   if (databaseUrl === undefined) {
-    throw new CommandError('DATABASE_URL is not set. Add it to .env, such as postgres://postgres@127.0.0.1/laravel')
+    throw new CommandError('DATABASE_URL is not set. Add it to .env, such as postgres://postgres@127.0.0.1/wyvern')
   }
   // The settings accept only a URL that names a database.
   return parseIntoClientConfig(databaseUrl) as ConnectionOptions

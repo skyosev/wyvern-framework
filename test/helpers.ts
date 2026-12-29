@@ -73,7 +73,7 @@ const folders: string[] = []
 process.on('exit', () => folders.forEach((folder) => rmSync(folder, { recursive: true, force: true })))
 
 export function temporaryFolder(files: Record<string, string> = {}): string {
-  const folder = mkdtempSync(join(tmpdir(), 'laravel-'))
+  const folder = mkdtempSync(join(tmpdir(), 'wyvern-'))
   folders.push(folder)
   for (const [name, content] of Object.entries(files)) {
     const path = join(folder, name)

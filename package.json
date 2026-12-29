@@ -1,5 +1,5 @@
 {
-  "name": "laravel",
+  "name": "wyvern-framework",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     "./testing": "./dist/testing.js"
   },
   "bin": {
-    "laravel-syntax": "./dist/bin/syntax.js"
+    "wyvern-syntax": "./dist/bin/syntax.js"
   },
   "scripts": {
     "types:check": "tsc -p tsconfig.json && node src/bin/syntax.ts tsconfig.json",

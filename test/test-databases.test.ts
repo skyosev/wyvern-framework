@@ -324,7 +324,7 @@ test('works after an interruption', async (t) => {
   let isInterrupted = false
   t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
     const statement = String(args[0])
-    created ??= /^create database "(laravel_test_new_\w+)"/.exec(statement)?.[1]
+    created ??= /^create database "(wyvern_test_new_\w+)"/.exec(statement)?.[1]
     if (!isInterrupted && statement.startsWith('comment on database')) {
       isInterrupted = true
       return Promise.reject(new Error('interrupted'))

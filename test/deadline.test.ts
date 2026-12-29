@@ -214,7 +214,7 @@ test('does not blame a nested transaction for slow queries', async () => {
 })
 
 test('answers in time when Postgres refuses the connection for the cancel', async (t) => {
-  const role = `laravel_limited_${randomBytes(4).toString('hex')}`
+  const role = `wyvern_limited_${randomBytes(4).toString('hex')}`
   await client.query(`create role ${role} login password '${role}' connection limit 1`)
   t.after(async () => {
     await client.query(`drop owned by ${role}`)

@@ -253,7 +253,7 @@ test('says why it cannot connect', async () => {
   server.close()
   await once(server, 'close')
 
-  const { status, stderr } = await migrateInProcess(`postgres://postgres:hunter2@127.0.0.1:${port}/laravel`)
+  const { status, stderr } = await migrateInProcess(`postgres://postgres:hunter2@127.0.0.1:${port}/wyvern`)
 
   assert.equal(status, 1)
   assert.match(stderr, /ECONNREFUSED/)

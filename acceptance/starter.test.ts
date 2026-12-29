@@ -21,11 +21,11 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { dropDatabases, queryOnce, urlOf } from '../test/database.ts'
 
 const FRAMEWORK = resolve(import.meta.dirname, '..')
-const STARTER = resolve(FRAMEWORK, '../typescript')
+const STARTER = resolve(FRAMEWORK, '../wyvern')
 const NOT_COPIED = ['node_modules', '.git', '.env', '.superpowers']
 
 function temporaryFolder(t: TestContext): string {
-  const folder = mkdtempSync(join(tmpdir(), 'laravel-starter-'))
+  const folder = mkdtempSync(join(tmpdir(), 'wyvern-starter-'))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
   return folder
 }
@@ -46,7 +46,7 @@ function linkPackages(copy: string): void {
 
 /** The tests of an application make their databases from this one, and their names start with its name. */
 function unusedDatabase(t: TestContext): { name: string; url: string } {
-  const name = `laravel_acceptance_${randomBytes(4).toString('hex')}`
+  const name = `wyvern_acceptance_${randomBytes(4).toString('hex')}`
   t.after(() => dropDatabases(name))
   return { name, url: urlOf(name) }
 }
@@ -103,7 +103,7 @@ const refusedCases: Refused[] = [
   {
     name: 'a decorator',
     files: {
-      'app/case.ts': `import { version } from 'laravel'
+      'app/case.ts': `import { version } from 'wyvern-framework'
 
 function logged(method: (name: string) => string, context: ClassMethodDecoratorContext): void {}
 
@@ -134,14 +134,14 @@ export class Greeter {
 
 describe('the starter', { concurrency: Math.max(2, Math.floor(availableParallelism() / 2)) }, () => {
   // Packing builds dist/, which the linked package of the other tests reads. So it ends before they start.
-  const packed = mkdtempSync(join(tmpdir(), 'laravel-packed-'))
+  const packed = mkdtempSync(join(tmpdir(), 'wyvern-packed-'))
   before(() => mustRun(FRAMEWORK, 'npm', ['pack', '--pack-destination', packed]))
   after(() => rmSync(packed, { recursive: true, force: true }))
 
   test('runs from an installed package without a build', async (t) => {
     const copy = copyStarter(t)
     const env = { DATABASE_URL: await ownDatabase(t) }
-    await mustRun(copy, 'npm', ['install', join(packed, 'laravel-0.1.0.tgz')])
+    await mustRun(copy, 'npm', ['install', join(packed, 'wyvern-framework-0.1.0.tgz')])
     await mustRun(copy, process.execPath, ['main.ts', 'key:generate'])
     await mustRun(copy, process.execPath, ['main.ts', 'migrate'], env)
 
@@ -159,12 +159,12 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
 
     const response = await fetch(`${address}/api/version`)
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), { laravel: '0.1.0' })
+    assert.deepEqual(await response.json(), { wyvern: '0.1.0' })
     assertRanToTheEnd(await mustRun(copy, 'npm', ['test'], env))
 
     const own = globSync('**/*.js', { cwd: copy, exclude: ['node_modules'] })
     assert.deepEqual(own, [])
-    const installed = join(copy, 'node_modules/laravel')
+    const installed = join(copy, 'node_modules/wyvern-framework')
     assert.equal(lstatSync(installed).isSymbolicLink(), false)
     const sources = globSync('**/*.ts', { cwd: installed, exclude: ['node_modules'] })
     assert.ok(sources.length > 0)
@@ -178,7 +178,7 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     mkdirSync(join(copy, 'app/types'))
     for (const name of globSync('*.ts', { cwd: join(FRAMEWORK, 'test/types') })) {
       const source = readFileSync(join(FRAMEWORK, 'test/types', name), 'utf8')
-      writeFileSync(join(copy, 'app/types', name), source.replaceAll('../../src/index.ts', 'laravel'))
+      writeFileSync(join(copy, 'app/types', name), source.replaceAll('../../src/index.ts', 'wyvern-framework'))
     }
     await mustRun(copy, 'npm', ['run', 'types:check'])
 
@@ -188,7 +188,7 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     // The statuses of a compiler that checked the files, without and with type errors.
     assert.ok(status === 0 || status === 2, libraryErrors)
     assert.deepEqual(
-      libraryErrors.split('\n').filter((line) => line.includes('node_modules/laravel')),
+      libraryErrors.split('\n').filter((line) => line.includes('node_modules/wyvern-framework')),
       [],
     )
 

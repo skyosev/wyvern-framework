@@ -112,7 +112,7 @@ async function makeDatabase(
   comment: string,
   complete: (fresh: string) => Promise<string>,
 ): Promise<string> {
-  const fresh = `laravel_test_new_${randomBytes(8).toString('hex')}`
+  const fresh = `wyvern_test_new_${randomBytes(8).toString('hex')}`
   await client.query(`create database ${escapeIdentifier(fresh)} template ${escapeIdentifier(source)}`)
   try {
     const dated = escapeLiteral(comment + new Date().toISOString())
