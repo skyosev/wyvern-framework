@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { inspect } from 'node:util'
 import type { Settings } from '../src/settings.ts'
 import { makeApp, temporaryFolder } from './helpers.ts'
 
@@ -17,6 +18,7 @@ test('uses the defaults without any setting', () => {
     appEnv: 'production',
     appKey: undefined,
     appDebug: false,
+    databaseUrl: undefined,
     serverHost: '127.0.0.1',
     serverPort: 8000,
     serverShutdownTimeout: 20,
@@ -60,6 +62,29 @@ for (const [key, value] of wrongValues) {
     assert.throws(() => settingsOf(`${key}=${value}`), new RegExp(key))
   })
 }
+
+const wrongDatabaseUrls = [
+  'blog',
+  'mysql://a:secret-42@h/b',
+  'postgres://a:secret-42@h',
+  'postgres://a:secret-42@[bad/db',
+  'postgres://a:secret-42@h/db?port=abc',
+  'postgres://a:secret-42#x@h/b',
+]
+
+test('names DATABASE_URL without its value', () => {
+  for (const url of wrongDatabaseUrls) {
+    assert.throws(
+      () => settingsOf(undefined, { DATABASE_URL: url }),
+      (error: Error) => {
+        assert.match(error.message, /DATABASE_URL.*postgres:\/\//)
+        assert.doesNotMatch(inspect(error), /secret-42/)
+        return true
+      },
+      url,
+    )
+  }
+})
 
 test('stops when .env cannot be read', () => {
   const root = temporaryFolder({ '.env/file': '' })

@@ -12,6 +12,7 @@ import type { TestContext } from 'node:test'
 import { text } from 'node:stream/consumers'
 import { setTimeout as wait } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
+import { ownDatabase } from './database.ts'
 import { temporaryFolder } from './helpers.ts'
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/main.ts')
@@ -222,6 +223,17 @@ test('answers every request of busy connections while it stops', async (t) => {
   assertBetween(await secondsUntil(exited), 0, 2)
   await Promise.all(visitors)
   assert.deepEqual(new Set(failures), new Set(['ECONNREFUSED']))
+})
+
+test('keeps the scope open until the response is sent', async (t) => {
+  const { url } = await ownDatabase()
+  const { child, address, exited } = await startServer(t, { DATABASE_URL: url })
+
+  assert.equal(await readText(`${address}/stream`), '1')
+
+  child.kill('SIGTERM')
+  assertBetween(await secondsUntil(exited), 0, 2)
+  assert.deepEqual(await exited, { status: 0, signal: null })
 })
 
 test('stops waiting after the limit', async (t) => {

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
+import { parseIntoClientConfig } from 'pg-connection-string'
 
 export interface System {
   env: Record<string, string | undefined>
@@ -14,6 +15,7 @@ export interface Settings {
   appKey: string | undefined
   appDebug: boolean
   appUrl: URL
+  databaseUrl: string | undefined
   serverHost: string
   serverPort: number
   /** In seconds. */
@@ -49,15 +51,35 @@ export function readSettings(system: System): Settings {
     return url
   }
 
+  const readDatabaseUrl = (): string | undefined => {
+    const url = values.DATABASE_URL || undefined
+    if (url === undefined || namesPostgresDatabase(url)) return url
+    // The value is left out, because it holds the password.
+    throw new Error(
+      'DATABASE_URL must be a URL with the name of a database, such as postgres://user:password@127.0.0.1/laravel. ' +
+        'A character such as # in the password is written in its encoded form, %23.',
+    )
+  }
+
   return {
     appName: read('APP_NAME', 'Laravel'),
     appEnv: read('APP_ENV', 'production'),
     appKey: values.APP_KEY || undefined,
     appDebug: readBoolean('APP_DEBUG', 'false'),
     appUrl: readUrl('APP_URL', 'http://localhost'),
+    databaseUrl: readDatabaseUrl(),
     serverHost: read('SERVER_HOST', '127.0.0.1'),
     serverPort: readWholeNumber('SERVER_PORT', '8000', HIGHEST_PORT),
     serverShutdownTimeout: readWholeNumber('SERVER_SHUTDOWN_TIMEOUT', '20', LONGEST_TIMER_IN_SECONDS),
+  }
+}
+
+function namesPostgresDatabase(url: string): boolean {
+  if (!/^postgres(ql)?:\/\//.test(url)) return false
+  try {
+    return Boolean(parseIntoClientConfig(url).database)
+  } catch {
+    return false
   }
 }
 

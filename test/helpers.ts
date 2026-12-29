@@ -1,11 +1,14 @@
+import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { inspect } from 'node:util'
 import { createApp } from '../src/app.ts'
 import type { App, AppConfig, Connection } from '../src/app.ts'
 import type { Router } from '../src/routing.ts'
 
-interface AppParts {
+export interface AppParts {
   web?: (route: Router) => void
   api?: (route: Router) => void
   config?: Partial<AppConfig>
@@ -39,6 +42,22 @@ export function makeApp({ web, api, config, env, root }: AppParts = {}): { app: 
 
 export function send(app: App, path: string, init?: RequestInit, connection?: Connection): Promise<Response> {
   return app.handle(new Request(`http://localhost${path}`, init), connection)
+}
+
+/** Gives the error of a promise that must fail. The promise may fail before the test looks at it. */
+export function errorOf(promise: Promise<unknown>): Promise<any> {
+  return promise.then(
+    (value) => assert.fail(`Expected an error, but got ${inspect(value)}.`),
+    (error) => error,
+  )
+}
+
+export async function eventually(isTrue: () => boolean | Promise<boolean>, limit = 500): Promise<void> {
+  const end = performance.now() + limit
+  while (!(await isTrue())) {
+    assert.ok(performance.now() < end, `Not true after ${limit} ms: ${isTrue}`)
+    await wait(10)
+  }
 }
 
 const folders: string[] = []

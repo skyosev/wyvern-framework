@@ -1,7 +1,12 @@
-import { createApp, run } from '../../src/index.ts'
+import { createApp, db, run } from '../../src/index.ts'
 import type { Middleware } from '../../src/index.ts'
 
 const timing: Middleware = (request, next) => next(request)
+
+async function* rows() {
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  for (const { n } of await db.sql<{ n: number }>`select 1 as n`) yield Buffer.from(String(n))
+}
 
 const app = createApp({
   config: { trustedProxies: ['127.0.0.1'], trustedHosts: [] },
@@ -35,6 +40,7 @@ const app = createApp({
         void Promise.reject(new Error('nobody waits for this'))
         return new Response('ok')
       })
+      route.get('/stream', () => new Response(rows()))
       route.get('/name', () => new Response(app.settings.appName))
     },
     api(route) {

@@ -3,11 +3,10 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { App } from './app.ts'
+import { CommandError } from './errors.ts'
+import { runInScope } from './scope.ts'
 import { startServer } from './server.ts'
 import { parseEnvText } from './settings.ts'
-
-/** A failure that the user can repair. It is shown without a stack. */
-class CommandError extends Error {}
 
 const DEFAULT_COMMAND = 'serve'
 
@@ -24,7 +23,7 @@ export async function run(app: App, args: string[] = process.argv.slice(2)): Pro
     if (command === undefined) {
       throw new CommandError(`There is no command "${name}". The commands are: ${[...commands.keys()].join(', ')}.`)
     }
-    await command(app)
+    await runInScope({ app }, async () => command(app))
   } catch (error) {
     if (!(error instanceof CommandError)) throw error
     console.error(error.message)

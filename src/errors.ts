@@ -18,6 +18,9 @@ export class HttpError extends Error {
   }
 }
 
+/** A failure that the user can repair. A command shows it without a stack. */
+export class CommandError extends Error {}
+
 export function abort(status: number, message?: string): never {
   throw new HttpError(status, message)
 }

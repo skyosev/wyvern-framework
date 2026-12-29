@@ -1,6 +1,7 @@
 export { createApp } from './app.ts'
 export type { App, AppConfig, AppOptions, Connection } from './app.ts'
 export { run } from './console.ts'
+export { db, isUniqueViolation } from './database/db.ts'
 export { abort, HttpError } from './errors.ts'
 export type { Middleware, Next } from './middleware.ts'
 export { redirect } from './redirect.ts'

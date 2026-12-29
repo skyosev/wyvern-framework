@@ -1,0 +1,14 @@
+# Postgres for the tests of the framework. It keeps its data in memory.
+services:
+  postgres:
+    image: postgres:18-alpine
+    command: -c max_connections=300 -c fsync=off
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: laravel
+    ports: ['127.0.0.1:55432:5432']
+    tmpfs: /var/lib/postgresql
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres -d laravel
+      interval: 1s
+      retries: 30
