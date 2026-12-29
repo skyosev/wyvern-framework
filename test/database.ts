@@ -3,9 +3,13 @@ import { after } from 'node:test'
 import type { TestContext } from 'node:test'
 import pg from 'pg'
 import type { App } from '../src/app.ts'
+import type { CreateOf } from '../src/database/model.ts'
+import { schema } from '../src/database/schema.ts'
 import { runInScope } from '../src/scope.ts'
 import { makeApp } from './helpers.ts'
 import type { AppParts, LogEntry } from './helpers.ts'
+import { Post } from './types/post.ts'
+import { User } from './types/user.ts'
 
 const SERVER = process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@127.0.0.1:55432/laravel'
 
@@ -45,6 +49,47 @@ export function databaseApp(url: string, parts: AppParts = {}): { app: App; logs
 
 export function inCommand<T>(app: App, run: () => Promise<T>): Promise<T> {
   return runInScope({ app }, run)
+}
+
+/** No column has a foreign key, so that a test can make a row whose parent does not exist. */
+export async function createTables(): Promise<void> {
+  await schema.create('users', (table) => {
+    table.id()
+    table.string('name')
+    table.string('email').unique()
+    table.string('password').nullable()
+    table.timestamps()
+  })
+  await schema.create('posts', (table) => {
+    table.id()
+    table.bigint('user_id').index()
+    table.bigint('editor_id').nullable()
+    table.string('title').unique()
+    table.text('body')
+    table.integer('votes').default(0)
+    table.boolean('is_pinned').default(false)
+    table.decimal('price', 20, 4).nullable()
+    table.json('meta').nullable()
+    table.timestamp('published_at').nullable()
+    table.timestamps()
+  })
+  await schema.create('comments', (table) => {
+    table.id()
+    table.bigint('post_id')
+    table.bigint('parent_id').nullable()
+    table.text('body')
+  })
+}
+
+let added = 0
+
+export function addUser(values: Partial<CreateOf<User>> = {}): Promise<User> {
+  const n = ++added
+  return User.create({ name: `User ${n}`, email: `user${n}@example.com`, ...values })
+}
+
+export function addPost(values: Partial<CreateOf<Post>> = {}): Promise<Post> {
+  return Post.create({ userId: 1, title: `Post ${++added}`, body: 'Text', ...values })
 }
 
 export async function runningSleeps(client: pg.Client): Promise<number> {

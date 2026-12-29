@@ -1,5 +1,5 @@
-import { Kysely, PostgresDialect } from 'kysely'
-import type { InflightQueryAbortStrategy, PostgresPool, RawBuilder } from 'kysely'
+import { Kysely, PostgresDialect, ValueNode } from 'kysely'
+import type { InflightQueryAbortStrategy, OperationNodeSource, PostgresPool, RawBuilder } from 'kysely'
 import pg from 'pg'
 import { parseIntoClientConfig } from 'pg-connection-string'
 import type { App } from '../app.ts'
@@ -16,6 +16,11 @@ export type ConnectionOptions = pg.ClientConfig & { database: string }
 
 const CONNECTION_TIMEOUT = 10_000
 const DATABASE_DOES_NOT_EXIST = '3D000'
+
+/** Kysely writes a value that is one of its own expressions into the text. This one always becomes a parameter. */
+export function parameter(value: unknown): OperationNodeSource {
+  return { toOperationNode: () => ValueNode.create(value) }
+}
 
 export class Database {
   readonly #pool: PostgresPool

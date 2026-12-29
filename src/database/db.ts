@@ -1,6 +1,6 @@
-import { sql, ValueNode } from 'kysely'
+import { sql } from 'kysely'
 import pg from 'pg'
-import { currentDatabase } from './connection.ts'
+import { currentDatabase, parameter } from './connection.ts'
 
 const UNIQUE_VIOLATION = '23505'
 
@@ -12,9 +12,7 @@ export const db = {
 
   /** Gives the rows, with the names of the database. Each value is sent as a parameter and never becomes SQL. */
   async sql<T = Record<string, unknown>>(text: TemplateStringsArray, ...values: unknown[]): Promise<T[]> {
-    // Kysely writes a value that is one of its own expressions into the text.
-    const parameters = values.map((value) => ({ toOperationNode: () => ValueNode.create(value) }))
-    return (await currentDatabase().run(sql(text, ...parameters))) as T[]
+    return (await currentDatabase().run(sql(text, ...values.map(parameter)))) as T[]
   },
 }
 

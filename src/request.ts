@@ -1,3 +1,6 @@
+import { parseWholeNumber } from './database/columns.ts'
+import type { ModelClass } from './database/model.ts'
+import { Query } from './database/query.ts'
 import { HttpError } from './errors.ts'
 
 export const BODY_LIMIT = 2 * 1024 * 1024
@@ -28,6 +31,23 @@ export class Request {
   input(): Promise<Record<string, unknown>> {
     this.#input ??= readInput(this)
     return this.#input
+  }
+
+  /** The model whose id is in the route parameter with the name of its class: `:post` for `Post`. */
+  model<M, R>(query: Query<M, R>): Promise<M>
+  model<T extends ModelClass>(model: T): Promise<InstanceType<T>>
+  async model(target: Query<unknown, unknown> | ModelClass): Promise<unknown> {
+    const query = target instanceof Query ? target : new Query(target)
+    const className = Query.modelName(query)
+    const parameter = className.charAt(0).toLowerCase() + className.slice(1)
+    const text = this.params[parameter]
+    if (text === undefined) {
+      throw new Error(`request.model(${className}) needs a route with the parameter ":${parameter}".`)
+    }
+
+    const id = parseWholeNumber(text)
+    if (id === undefined) throw new HttpError(404)
+    return query.findOrFail(id)
   }
 }
 
