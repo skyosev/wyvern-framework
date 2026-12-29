@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
-import { test as nodeTest } from 'node:test'
+import { after, before, test as nodeTest } from 'node:test'
 import type { App } from './app.ts'
+import type { Database } from './database/connection.ts'
+import { takeTestDatabase } from './database/test-databases.ts'
+import { runInScope } from './scope.ts'
 
 const DEFAULT_TIMEOUT = 30_000
+const LONGEST_PREPARATION = 60_000
+const LONGEST_CLEANUP = 5000
 
 export type TestBody = (context: { client: TestClient }) => void | Promise<void>
 
@@ -16,10 +21,45 @@ export interface SendOptions {
   headers?: Record<string, string | null>
 }
 
+/** With a database, all tests of a file share a copy of it, and each test runs in a transaction that is rolled back. */
 export function createTest(app: App): TestFunction {
+  const hasDatabase = app.settings.databaseUrl !== undefined
+  let taken: Awaited<ReturnType<typeof takeTestDatabase>> | undefined
+  if (hasDatabase) {
+    const take = async () => {
+      taken = await takeTestDatabase(app)
+    }
+    before(take, { timeout: LONGEST_PREPARATION })
+    // Waits for a query that was cancelled. Else the process ends before Postgres hears of the cancel.
+    after(() => taken?.close(), { timeout: LONGEST_CLEANUP })
+  }
+
   return (name: string, ...rest: [TestBody] | [{ timeout?: number }, TestBody]) => {
     const [options, run] = rest.length === 1 ? [{}, rest[0]] : rest
-    void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, () => run({ client: new TestClient(app) }))
+    void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, ({ signal }) => {
+      // Fails without a copy. A scope without a database would use the real one of the application.
+      const database = hasDatabase ? taken!.database : undefined
+      return runTest(app, database, signal, async () => run({ client: new TestClient(app) }))
+    })
+  }
+}
+
+async function runTest(
+  app: App,
+  database: Database | undefined,
+  signalOfTest: AbortSignal,
+  run: () => Promise<void>,
+): Promise<void> {
+  const controller = new AbortController()
+  const abort = () => controller.abort(signalOfTest.reason)
+  signalOfTest.addEventListener('abort', abort)
+  try {
+    await runInScope({ app, database, signal: controller.signal }, async () =>
+      database === undefined ? run() : database.transactionForTest(run),
+    )
+  } finally {
+    // Node also aborts its signal when a test passes, and a late query would then not say that an `await` is missing.
+    signalOfTest.removeEventListener('abort', abort)
   }
 }
 

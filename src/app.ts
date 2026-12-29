@@ -23,6 +23,7 @@ export interface AppOptions {
   config: AppConfig
   routes: { web: (route: Router) => void; api: (route: Router) => void }
   migrations?: readonly Migration[]
+  seed?: () => Promise<unknown>
 }
 
 export interface Connection {
@@ -34,6 +35,7 @@ export interface App {
   readonly system: System
   readonly routes: readonly Route[]
   readonly migrations: readonly Migration[]
+  readonly seed: (() => Promise<unknown>) | undefined
   handle(raw: globalThis.Request, connection?: Connection): Promise<Response>
 }
 
@@ -44,7 +46,7 @@ interface Deadline {
 }
 
 export function createApp(
-  { config, routes: register, migrations = [] }: AppOptions,
+  { config, routes: register, migrations = [], seed }: AppOptions,
   replaced: Partial<System> = {},
 ): App {
   const system: System = { env: process.env, root: process.cwd(), log: console.error, ...replaced }
@@ -75,6 +77,7 @@ export function createApp(
     system,
     routes,
     migrations,
+    seed,
     async handle(raw, connection = {}) {
       const deadline: Deadline = { controller: new AbortController(), timer: undefined }
       const scope = openScope({ app, signal: deadline.controller.signal })

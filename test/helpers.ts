@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import { setTimeout as wait } from 'node:timers/promises'
 import { inspect } from 'node:util'
 import { createApp } from '../src/app.ts'
@@ -16,6 +19,7 @@ export interface AppParts {
   env?: Record<string, string | undefined>
   root?: string
   migrations?: readonly Migration[]
+  seed?: () => Promise<unknown>
 }
 
 export interface LogEntry {
@@ -26,7 +30,7 @@ export interface LogEntry {
 const FOLDER_WITHOUT_ENV_AND_PUBLIC = import.meta.dirname
 
 export function makeApp(parts: AppParts = {}): { app: App; logs: LogEntry[] } {
-  const { web, api, config, env, root, migrations = [] } = parts
+  const { web, api, config, env, root, migrations = [], seed } = parts
   const logs: LogEntry[] = []
   const nothing = () => {}
   const app = createApp(
@@ -34,6 +38,7 @@ export function makeApp(parts: AppParts = {}): { app: App; logs: LogEntry[] } {
       config: { trustedProxies: [], trustedHosts: [], ...config },
       routes: { web: web ?? nothing, api: api ?? nothing },
       migrations,
+      seed,
     },
     {
       env: env ?? {},
@@ -76,4 +81,16 @@ export function temporaryFolder(files: Record<string, string> = {}): string {
     writeFileSync(path, content)
   }
   return folder
+}
+
+/** The process gets no other variables, so the test runner in it does not take itself for a part of this test. */
+export async function runNode(folder: string, args: string[], env: Record<string, string | undefined> = {}) {
+  const child = spawn(process.execPath, args, {
+    cwd: folder,
+    env: { PATH: process.env.PATH, ...env },
+    timeout: 20_000,
+    killSignal: 'SIGKILL',
+  })
+  const [stdout, stderr, [status]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, 'close')])
+  return { status, stdout, stderr }
 }

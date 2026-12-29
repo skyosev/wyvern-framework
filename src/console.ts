@@ -1,32 +1,39 @@
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { App } from './app.ts'
 import { connectionOptions } from './database/connection.ts'
+import { db } from './database/db.ts'
 import { runMigrations } from './database/migrations.ts'
+import { prepareTestDatabases } from './database/test-databases.ts'
 import { CommandError } from './errors.ts'
 import { runInScope } from './scope.ts'
 import { startServer } from './server.ts'
 import { parseEnvText } from './settings.ts'
 
 const DEFAULT_COMMAND = 'serve'
+const TEST_FILES = 'tests/**/*.test.ts'
 
-const commands = new Map<string, (app: App) => void | Promise<void>>([
+const commands = new Map<string, (app: App, args: string[]) => void | Promise<void>>([
   ['serve', serve],
   ['route:list', listRoutes],
   ['key:generate', generateKey],
   ['migrate', migrate],
+  ['db:seed', seedDatabase],
+  ['test', runTests],
 ])
 
 export async function run(app: App, args: string[] = process.argv.slice(2)): Promise<void> {
-  const [name = DEFAULT_COMMAND] = args
+  const [name = DEFAULT_COMMAND, ...rest] = args
   try {
     const command = commands.get(name)
     if (command === undefined) {
       throw new CommandError(`There is no command "${name}". The commands are: ${[...commands.keys()].join(', ')}.`)
     }
-    await runInScope({ app }, async () => command(app))
+    await runInScope({ app }, async () => command(app, rest))
   } catch (error) {
     if (!(error instanceof CommandError)) throw error
     console.error(error.message)
@@ -51,6 +58,28 @@ async function serve(app: App): Promise<void> {
 
 async function migrate(app: App): Promise<void> {
   await runMigrations(app, connectionOptions(app), console.log)
+}
+
+/** In one transaction, so that a seeder that failed can run again. */
+async function seedDatabase({ seed }: App): Promise<void> {
+  if (seed === undefined) throw new CommandError('There is no seeder. Give createApp one with the option `seed`.')
+  await db.transaction(seed)
+}
+
+async function runTests(app: App, args: string[]): Promise<void> {
+  if (app.settings.databaseUrl !== undefined) await prepareTestDatabases(app)
+
+  const options = args.filter((arg) => arg.startsWith('-'))
+  const files = args.filter((arg) => !arg.startsWith('-'))
+  if (files.length === 0) files.push(TEST_FILES)
+  // Node ignores an option that follows a file.
+  const child = spawn(process.execPath, ['--test', '--test-force-exit', ...options, ...files], {
+    cwd: app.system.root,
+    stdio: 'inherit',
+  })
+  const [status] = await once(child, 'close')
+  // A signal that ended the tests leaves no status.
+  process.exitCode = status ?? 1
 }
 
 function listRoutes(app: App): void {

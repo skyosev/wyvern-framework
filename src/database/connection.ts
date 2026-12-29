@@ -15,7 +15,7 @@ export type Statement = RawBuilder<Row>
 export type ConnectionOptions = pg.ClientConfig & { database: string }
 
 const CONNECTION_TIMEOUT = 10_000
-const DATABASE_DOES_NOT_EXIST = '3D000'
+export const DATABASE_DOES_NOT_EXIST = '3D000'
 
 /** Kysely writes a value that is one of its own expressions into the text. This one always becomes a parameter. */
 export function parameter(value: unknown): OperationNodeSource {

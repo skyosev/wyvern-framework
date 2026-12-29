@@ -1,10 +1,27 @@
 import assert, { AssertionError } from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import pg from 'pg'
+import { run } from '../src/console.ts'
+import { isUniqueViolation } from '../src/database/db.ts'
+import { prepareTestDatabases } from '../src/database/test-databases.ts'
 import type { Handler } from '../src/routing.ts'
 import { createTest } from '../src/testing.ts'
-import { makeApp, temporaryFolder } from './helpers.ts'
+import {
+  addPost,
+  addUser,
+  createTables,
+  databaseApp,
+  inCommand,
+  ownDatabase,
+  runningSleeps,
+  urlOf,
+} from './database.ts'
+import { errorOf, eventually, makeApp, runNode, temporaryFolder } from './helpers.ts'
+import { Post } from './types/post.ts'
+import { User } from './types/user.ts'
 
 const echoInput: Handler = async (request) => Response.json(await request.input())
 const echoHeader = (name: string): Handler => (request) => Response.json(request.headers.get(name))
@@ -13,6 +30,20 @@ const withCookies = (...cookies: string[]): Handler => () => {
   for (const cookie of cookies) headers.append('set-cookie', cookie)
   return new Response('', { headers })
 }
+
+// Before the first test: with `--test-force-exit`, a file ends when the tests that it has registered so far have ended.
+const { url, client: outside } = await ownDatabase()
+const { app: appWithDatabase } = databaseApp(url, {
+  migrations: [{ name: 'create_tables', run: createTables }],
+  seed: () => addUser({ name: 'Seeded' }),
+  web(route) {
+    route.get('/posts/:post', async (request) => Response.json(await request.model(Post)))
+    route.post('/posts', async () => Response.json(await addPost({ title: 'Of a handler' })))
+  },
+})
+await inCommand(appWithDatabase, createTables)
+await prepareTestDatabases(appWithDatabase)
+const testWithDatabase = createTest(appWithDatabase)
 
 const { app } = makeApp({
   env: { APP_URL: 'https://example.com' },
@@ -99,28 +130,103 @@ test('checks where a redirect goes', async ({ client }) => {
   assert.throws(() => shown.assertRedirect(), AssertionError)
 })
 
-nodeTest('ends a test that never ends', () => {
-  const testing = JSON.stringify(import.meta.resolve('../src/testing.ts'))
-  const helpers = JSON.stringify(import.meta.resolve('./helpers.ts'))
+for (const turn of ['first', 'second']) {
+  testWithDatabase(`runs a test in a transaction that is never committed: ${turn}`, async () => {
+    assert.equal(await Post.query().count(), 0)
+    await addPost()
+    assert.equal(await Post.query().count(), 1)
+  })
+}
+
+testWithDatabase('lets a request join the test', async ({ client }) => {
+  const post = await addPost({ title: 'Of the test' })
+  const response = await client.get(`/posts/${post.id}`)
+  assert.equal(response.assertOk().json().title, 'Of the test')
+
+  const { id } = (await client.post('/posts')).assertOk().json()
+  assert.equal((await Post.findOrFail(id)).title, 'Of a handler')
+})
+
+testWithDatabase('continues after a query that failed', async () => {
+  await addPost({ title: 'same' })
+
+  assert.ok(isUniqueViolation(await errorOf(addPost({ title: 'same' }))))
+
+  assert.equal(await Post.query().count(), 1)
+})
+
+let lateQuery: Promise<unknown> | undefined
+testWithDatabase('starts a query without await', async () => {
+  lateQuery = errorOf(wait(20).then(() => Post.query().count()))
+})
+nodeTest('names a query without await', async () => {
+  assert.match(((await lateQuery) as Error).message, /Is an `await` missing\?/)
+})
+
+testWithDatabase('seeds inside a test', async () => {
+  await run(appWithDatabase, ['db:seed'])
+
+  assert.deepEqual((await User.query().get()).map(({ name }) => name), ['Seeded'])
+})
+testWithDatabase('keeps nothing of a seeder that ran inside a test', async () => {
+  assert.equal(await User.query().count(), 0)
+  assert.equal((await outside.query('select from users')).rows.length, 0)
+})
+
+const moduleUrl = (path: string) => JSON.stringify(import.meta.resolve(path))
+const RUN_TESTS = ['--test', '--test-force-exit']
+
+nodeTest('stops the queries of a test at its limit', async () => {
+  const folder = temporaryFolder({
+    'package.json': '{"type":"module"}',
+    'slow.test.ts': `
+      import { writeFileSync } from 'node:fs'
+      import { db } from ${moduleUrl('../src/index.ts')}
+      import { createTest } from ${moduleUrl('../src/testing.ts')}
+      import { createTables, databaseApp } from ${moduleUrl('./database.ts')}
+      const { app } = databaseApp(process.env.URL, { migrations: [{ name: 'create_tables', run: createTables }] })
+      createTest(app)('sleeps', { timeout: 1000 }, async () => {
+        const [{ name }] = await db.sql\`select current_database() as name\`
+        writeFileSync('database.txt', name)
+        await db.sql\`select pg_sleep(10)\`
+      })
+    `,
+  })
+  const nameFile = join(folder, 'database.txt')
+
+  const begin = performance.now()
+  const ended = runNode(folder, [...RUN_TESTS, 'slow.test.ts'], { URL: url })
+  await eventually(() => existsSync(nameFile) && readFileSync(nameFile, 'utf8') !== '', 5000)
+  const observer = new pg.Client(urlOf(readFileSync(nameFile, 'utf8')))
+  await observer.connect()
+  await eventually(async () => (await runningSleeps(observer)) === 1)
+  const { status, stdout } = await ended
+
+  assert.equal(status, 1, stdout)
+  assert.ok(performance.now() - begin < 5000)
+  assert.equal(await runningSleeps(observer), 0)
+  await observer.end()
+})
+
+nodeTest('ends a test that never ends', async () => {
   const folder = temporaryFolder({
     'package.json': '{"type":"module"}',
     'stuck.test.ts': `
-      import { createTest } from ${testing}
-      import { makeApp } from ${helpers}
+      import { writeFileSync } from 'node:fs'
+      import { createTest } from ${moduleUrl('../src/testing.ts')}
+      import { makeApp } from ${moduleUrl('./helpers.ts')}
       createTest(makeApp().app)('never ends', { timeout: 100 }, () => {
+        writeFileSync('began.txt', '')
         setInterval(() => {}, 1000)
         return new Promise(() => {})
       })
     `,
   })
-  const { NODE_TEST_CONTEXT, ...env } = process.env
 
-  const run = spawnSync(process.execPath, ['--test', '--test-force-exit', join(folder, 'stuck.test.ts')], {
-    env,
-    encoding: 'utf8',
-    timeout: 5000,
-  })
+  const begin = performance.now()
+  const { status } = await runNode(folder, [...RUN_TESTS, 'stuck.test.ts'])
 
-  assert.equal(run.status, 1)
-  assert.match(run.stdout, /timed out/)
+  assert.equal(status, 1)
+  assert.ok(existsSync(join(folder, 'began.txt')))
+  assert.ok(performance.now() - begin < 5000)
 })

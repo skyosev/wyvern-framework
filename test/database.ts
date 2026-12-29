@@ -14,23 +14,39 @@ import { User } from './types/user.ts'
 const SERVER = process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@127.0.0.1:55432/laravel'
 
 /** A new database, and a client that sees it from outside the application. */
-export async function ownDatabase(): Promise<{ url: string; client: pg.Client }> {
+export async function ownDatabase(): Promise<{ url: string; client: pg.Client; name: string }> {
   const name = `laravel_framework_${randomBytes(4).toString('hex')}`
-  await onServer(`create database ${name}`)
-  const url = new URL(SERVER)
-  url.pathname = name
-  const client = await connected(url.href)
+  await queryOnce(SERVER, `create database ${name}`)
+  const url = urlOf(name)
+  const client = await connected(url)
   after(async () => {
     await client.end()
-    await onServer(`drop database ${name} with (force)`)
+    await dropDatabases(name)
   })
-  return { url: url.href, client }
+  return { url, client, name }
 }
 
-async function onServer(statement: string): Promise<void> {
-  const client = await connected(SERVER)
-  await client.query(statement)
-  await client.end()
+/** Also drops the test databases that an application made from this one, because their names start with its name. */
+async function dropDatabases(start: string): Promise<void> {
+  const databases = await queryOnce(SERVER, 'select datname from pg_database where starts_with(datname, $1)', [start])
+  for (const { datname } of databases) {
+    await queryOnce(SERVER, `drop database ${pg.escapeIdentifier(datname)} with (force)`)
+  }
+}
+
+export function urlOf(database: string): string {
+  const url = new URL(SERVER)
+  url.pathname = encodeURIComponent(database)
+  return url.href
+}
+
+export async function queryOnce(url: string, statement: string, values: unknown[] = []): Promise<any[]> {
+  const client = await connected(url)
+  try {
+    return (await client.query(statement, values)).rows
+  } finally {
+    await client.end()
+  }
 }
 
 async function connected(url: string): Promise<pg.Client> {

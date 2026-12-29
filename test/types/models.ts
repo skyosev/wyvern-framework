@@ -1,5 +1,5 @@
 // Compiled and never run. An unused `@ts-expect-error` is an error itself, so the compiler checks both functions.
-import { id, json, model, string } from '../../src/index.ts'
+import { factory, id, json, model, string } from '../../src/index.ts'
 import type { Json, Request } from '../../src/index.ts'
 import { Post } from './post.ts'
 import { User } from './user.ts'
@@ -59,6 +59,13 @@ export async function valid(request: Request, plain: Post, user: User) {
   const profilePost = await user.profilePost.get()
   holds<Equal<typeof profilePost, Post | null>>()
 
+  const UserFactory = factory(User, (n) => ({ name: `User ${n}`, email: 'a' }))
+  const PostFactory = factory(Post, () => ({ userId: UserFactory, editorId: UserFactory, title: 'a', body: 'b' }))
+  const made = await PostFactory.create({ userId: 1 })
+  holds<Equal<typeof made, Post>>()
+  const several = await UserFactory.createMany(2, { name: 'a' })
+  holds<Equal<typeof several, User[]>>()
+
   holds<Equal<typeof user.password, string | null>>()
   const picked = plain.only('id', 'title')
   holds<Equal<keyof typeof picked, 'id' | 'title'>>()
@@ -116,6 +123,14 @@ export async function invalid(request: Request, plain: Post, user: User, names: 
   plain.update({ id: 5 })
   // @ts-expect-error a model comes from the database
   new Post()
+
+  // @ts-expect-error a required field is missing in a factory
+  factory(User, () => ({ name: 'a' }))
+  const UserFactory = factory(User, () => ({ name: 'a', email: 'b' }))
+  // @ts-expect-error a factory for a column that holds text
+  factory(Post, () => ({ userId: 1, title: UserFactory, body: 'b' }))
+  // @ts-expect-error an unknown field
+  UserFactory.create({ nope: 1 })
 
   // @ts-expect-error an unknown relationship
   Post.query().with('author')

@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { text } from 'node:stream/consumers'
 import { setTimeout as wait } from 'node:timers/promises'
 import pg from 'pg'
 import { connectionOptions } from '../src/database/connection.ts'
@@ -14,22 +12,15 @@ import { runMigrations } from '../src/database/migrations.ts'
 import type { Migration } from '../src/database/migrations.ts'
 import { schema } from '../src/database/schema.ts'
 import { databaseApp, ownDatabase } from './database.ts'
-import { errorOf, eventually, temporaryFolder } from './helpers.ts'
+import { errorOf, eventually, runNode, temporaryFolder } from './helpers.ts'
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/migrate.ts')
 const NAMES = ['create_users', 'create_posts', 'index_posts']
 const WAITING = 'Waiting for another migration to end.'
 const STACK_LINE = /^\s+at /m
 
-async function migrateInProcess(url: string | undefined) {
-  const child = spawn(process.execPath, [FIXTURE, 'migrate'], {
-    cwd: temporaryFolder(),
-    env: { PATH: process.env.PATH, DATABASE_URL: url },
-    timeout: 10_000,
-    killSignal: 'SIGKILL',
-  })
-  const [stdout, stderr, [status]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, 'close')])
-  return { status, stdout, stderr }
+function migrateInProcess(url: string | undefined) {
+  return runNode(temporaryFolder(), [FIXTURE, 'migrate'], { DATABASE_URL: url })
 }
 
 async function migrate(url: string, migrations: Migration[]): Promise<string[]> {
