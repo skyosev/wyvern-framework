@@ -187,7 +187,7 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
       [],
     )
 
-    // Types that are `any` also pass the check above, so one refused line must be refused.
+    // `@ts-expect-error` accepts any error. So one is removed, to see which error it hides.
     const models = join(copy, 'app/types/models.ts')
     const lines = readFileSync(models, 'utf8').split('\n')
     const refused = lines.indexOf("  Post.query().where('nope', 1)")
