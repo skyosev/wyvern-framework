@@ -70,6 +70,9 @@ class Model<C extends Columns> {
 
   async update(values: Partial<Omit<Row<C>, 'id'>>): Promise<this> {
     const model = modelOf(this)
+    // The type refuses an `id` only in an object that is written in the call.
+    if ((values as { id?: unknown }).id !== undefined) throw new Error(`${model.name}.id cannot be changed by update.`)
+
     const { id } = this as unknown as { id: number }
     const changes = [...storedValues(model, values, ['updatedAt'])]
     const assignments = changes.map(([name, value]) => sql`${sql.id(name)} = ${parameter(value)}`)

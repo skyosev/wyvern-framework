@@ -246,6 +246,24 @@ test('sends a value that is an expression of Kysely as a parameter', async (t) =
   assert.ok(!statements.some((statement) => statement.includes('40 + 2')), statements.join('\n'))
 })
 
+test('refuses to change the id', async (t) => {
+  await inCommand(app, async () => {
+    const post = await addPost({ id: 7, title: 'Old' })
+    const statements = recordStatements(t)
+
+    for (const id of [50, post.id]) {
+      // The compiler refuses an extra property only in an object that is written in the call.
+      const values = { id, title: 'New' }
+      assert.match((await errorOf(post.update(values))).message, /Post\.id/)
+    }
+    assert.deepEqual(statements, [])
+
+    const withoutId = { id: undefined, title: 'New' }
+    await post.update(withoutId)
+    assert.deepEqual((await Post.query().get()).map(({ id, title }) => [id, title]), [[7, 'New']])
+  })
+})
+
 test('refuses new Post()', () => {
   assert.throws(() => new (Post as any)(), /Post\.create/)
 })
