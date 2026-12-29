@@ -23,7 +23,7 @@ export async function prepareTestDatabases(app: App): Promise<void> {
   const options = connectionOptions(app)
   const template = templateName(app, options)
   await underLock(options, async (client) => {
-    await dropUnused(client, options)
+    await dropUnused(client, (comment) => isCopy(comment, options) || isOldTemplate(comment, options))
     await makeDatabase(client, 'template1', commentStart('template', options), async (fresh) => {
       await runMigrations(app, { ...options, database: fresh }, () => {})
       await dropTemplate(client, template, options)
@@ -37,7 +37,8 @@ export async function takeTestDatabase(app: App): Promise<{ database: Database; 
   const options = connectionOptions(app)
   const template = templateName(app, options)
   const { copy, holder } = await underLock(options, async (client) => {
-    await dropUnused(client, options)
+    // An old template stays: a test file that runs alone, without npm test, still needs it.
+    await dropUnused(client, (comment) => isCopy(comment, options))
     const nameOfCopy = async (fresh: string) => {
       // Postgres does not give this number again, so a file that lost its connections cannot reach a later copy.
       const { rows } = await client.query('select oid from pg_database where datname = $1', [fresh])
@@ -135,14 +136,19 @@ async function dropTemplate(client: pg.Client, name: string, options: Connection
   await client.query(`drop database ${escapeIdentifier(name)} with (force)`)
 }
 
-/** Drops the copies that nobody is connected to, and the templates that are also old. */
-async function dropUnused(client: pg.Client, options: ConnectionOptions): Promise<void> {
+function isCopy(comment: string, options: ConnectionOptions): boolean {
+  return comment.startsWith(commentStart('database', options))
+}
+
+function isOldTemplate(comment: string, options: ConnectionOptions): boolean {
   const template = commentStart('template', options)
+  return comment.startsWith(template) && Date.now() - Date.parse(comment.slice(template.length)) > LIFE_OF_TEMPLATE
+}
+
+/** Drops the databases that nobody is connected to and that `mayDrop` picks by their comment. */
+async function dropUnused(client: pg.Client, mayDrop: (comment: string) => boolean): Promise<void> {
   for (const { name, comment, isUsed } of await listDatabases(client)) {
-    const isCopy = comment.startsWith(commentStart('database', options))
-    const isOldTemplate =
-      comment.startsWith(template) && Date.now() - Date.parse(comment.slice(template.length)) > LIFE_OF_TEMPLATE
-    if (isUsed || !(isCopy || isOldTemplate)) continue
+    if (isUsed || !mayDrop(comment)) continue
     try {
       await client.query(`drop database ${escapeIdentifier(name)}`)
     } catch (error) {

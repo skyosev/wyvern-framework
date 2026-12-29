@@ -496,6 +496,20 @@ test('drops old templates', async () => {
   assert.deepEqual(left, [used, ofToday, templateOfOther, copyOfOther])
 })
 
+test('keeps an old template when it takes a copy', async () => {
+  const { url, client, name, folder } = await project()
+  const app = appIn(folder, url)
+  await prepareTestDatabases(app)
+  const [template] = (await databasesOf(client, name, 'template')) as [string]
+  const old = pg.escapeLiteral(commentFor('template', name, TWO_DAYS))
+  await client.query(`comment on database ${pg.escapeIdentifier(template)} is ${old}`)
+
+  const { close } = await takeTestDatabase(app)
+  await close()
+
+  assert.equal(await exists(client, template), true)
+})
+
 test('names a missing database before the tests', async () => {
   const { url, name, folder } = await project()
   writeFileSync(join(folder, '.env'), `DATABASE_URL=${url}_missing`)
