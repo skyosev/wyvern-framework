@@ -169,6 +169,10 @@ test('filters by a relationship to the same table', async () => {
     ])
     const twoLevels = Comment.query().whereHas('replies', (first) => first.whereHas('replies'))
     assert.deepEqual(await idsWhere(twoLevels), [x.id])
+    const grouped = Comment.query().whereHas('replies', (first) =>
+      first.where((group) => group.where('body', 'reply').orWhere('body', 'none')),
+    )
+    assert.deepEqual(await idsWhere(grouped), [x.id])
   })
 })
 
