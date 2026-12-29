@@ -78,6 +78,11 @@ async function mustRun(folder: string, command: string, args: string[], env?: Re
   return output
 }
 
+/** With `--test-force-exit`, Node can skip tests and still end with status 0. So the last test must have passed. */
+function assertRanToTheEnd(output: string): void {
+  assert.match(output, /✔ refuses a second post with the same title/)
+}
+
 const checkTypes = (folder: string) => runIn(folder, 'npm', ['run', 'types:check'])
 
 interface Refused {
@@ -155,7 +160,7 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     const response = await fetch(`${address}/api/version`)
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), { laravel: '0.1.0' })
-    await mustRun(copy, 'npm', ['test'], env)
+    assertRanToTheEnd(await mustRun(copy, 'npm', ['test'], env))
 
     const own = globSync('**/*.js', { cwd: copy, exclude: ['node_modules'] })
     assert.deepEqual(own, [])
@@ -256,7 +261,10 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     await wait(100)
     const runs = await Promise.all([first, npmTest()])
 
-    for (const { status, output } of runs) assert.equal(status, 0, output)
+    for (const { status, output } of runs) {
+      assert.equal(status, 0, output)
+      assertRanToTheEnd(output)
+    }
     assert.deepEqual(await queryOnce(url, 'select id from posts'), [])
   })
 
