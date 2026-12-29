@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { after, before, test as nodeTest } from 'node:test'
 import type { App } from './app.ts'
+import { markUnderTest } from './database/connection.ts'
 import type { Database } from './database/connection.ts'
 import { takeTestDatabase } from './database/test-databases.ts'
 import { runInScope } from './scope.ts'
@@ -23,9 +25,11 @@ export interface SendOptions {
 
 /** With a database, all tests of a file share a copy of it, and each test runs in a transaction that is rolled back. */
 export function createTest(app: App): TestFunction {
-  const hasDatabase = app.settings.databaseUrl !== undefined
+  let needsDatabase = app.settings.databaseUrl !== undefined
+  if (needsDatabase) markUnderTest(app)
+
   let taken: Awaited<ReturnType<typeof takeTestDatabase>> | undefined
-  if (hasDatabase) {
+  const addHooks = () => {
     const take = async () => {
       taken = await takeTestDatabase(app)
     }
@@ -33,14 +37,18 @@ export function createTest(app: App): TestFunction {
     // Waits for a query that was cancelled. Else the process ends before Postgres hears of the cancel.
     after(() => taken?.close(), { timeout: LONGEST_CLEANUP })
   }
+  // The first test can be in a `describe`, and a hook that is added there belongs only to that `describe`.
+  const forWholeFile = AsyncLocalStorage.snapshot()
 
   return (name: string, ...rest: [TestBody] | [{ timeout?: number }, TestBody]) => {
+    // Not before the first test: with `--test-force-exit`, Node never ends a file that has hooks and no test.
+    if (needsDatabase) forWholeFile(addHooks)
+    needsDatabase = false
+
     const [options, run] = rest.length === 1 ? [{}, rest[0]] : rest
-    void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, ({ signal }) => {
-      // Fails without a copy. A scope without a database would use the real one of the application.
-      const database = hasDatabase ? taken!.database : undefined
-      return runTest(app, database, signal, async () => run({ client: new TestClient(app) }))
-    })
+    void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, ({ signal }) =>
+      runTest(app, taken?.database, signal, async () => run({ client: new TestClient(app) })),
+    )
   }
 }
 

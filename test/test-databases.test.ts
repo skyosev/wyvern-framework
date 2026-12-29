@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -31,7 +31,12 @@ const appWith = (moreMigrations = '') => `
   import { createPosts } from './database/migrations/1_posts.ts'
   export const app = createApp({
     config: { trustedProxies: [], trustedHosts: [] },
-    routes: { web: () => {}, api: () => {} },
+    routes: {
+      web(route) {
+        route.get('/add', async () => Response.json(await db.sql\`insert into posts (title) values ('added')\`))
+      },
+      api() {},
+    },
     migrations: [{ name: '1_posts', run: createPosts }, ${moreMigrations}],
   })
 `
@@ -182,6 +187,85 @@ test('passes on a failure', async () => {
 
   assert.equal(status, 1)
   assert.match(output, /broken on purpose/)
+})
+
+for (const [place, others] of Object.entries({ alone: [], 'beside another file': ['tests/a.test.ts'] })) {
+  test(`ends a file without tests: ${place}`, async () => {
+    const { folder } = await project({
+      // The timer does not keep the process alive, so it ends only a process that hangs.
+      'tests/empty.test.ts': `
+        import { test } from './test.ts'
+        setTimeout(() => process.exit(1), 5000).unref()
+      `,
+    })
+
+    const { status, output } = await runTests(folder, ['tests/empty.test.ts', ...others])
+
+    assert.equal(status, 0, output)
+  })
+}
+
+test('shares one database between the suites of a file', async () => {
+  const { client, name, folder } = await project({
+    'tests/a.test.ts': `
+      import { describe } from 'node:test'
+      import { db } from ${FRAMEWORK}
+      import { test } from './test.ts'
+      for (const suite of ['first', 'second']) {
+        describe(suite, () => {
+          test('writes', () => db.sql\`insert into posts (title) values ('same')\`)
+        })
+      }
+    `,
+  })
+
+  const { status, output } = await runTests(folder, ['tests/a.test.ts'])
+
+  assert.equal(status, 0, output)
+  assert.equal((await databasesOf(client, name, 'database')).length, 1)
+})
+
+test('keeps the client in a hook away from the database of the application', async () => {
+  const { url, folder } = await project({
+    'tests/a.test.ts': `
+      import { writeFileSync } from 'node:fs'
+      import { after } from 'node:test'
+      import { test } from './test.ts'
+      let saved
+      test('saves the client', ({ client }) => {
+        saved = client
+      })
+      after(async () => writeFileSync('answer.txt', (await saved.get('/add')).text()))
+    `,
+  })
+  appendFileSync(join(folder, '.env'), '\nAPP_DEBUG=true')
+  assert.equal((await runNode(folder, ['main.ts', 'migrate'])).status, 0)
+
+  await runTests(folder, ['tests/a.test.ts'])
+
+  assert.equal((await queryOnce(url, 'select from posts')).length, 0)
+  assert.match(readFileSync(join(folder, 'answer.txt'), 'utf8'), /outside a test/)
+})
+
+test('refuses migrate inside a test', async () => {
+  const { url, folder } = await project({
+    'tests/a.test.ts': `
+      import { writeFileSync } from 'node:fs'
+      import { run } from ${FRAMEWORK}
+      import { app } from '../app.ts'
+      import { test } from './test.ts'
+      test('migrates', async () => {
+        console.error = (message) => writeFileSync('problem.txt', message)
+        await run(app, ['migrate'])
+      })
+    `,
+  })
+
+  const { status } = await runTests(folder, ['tests/a.test.ts'])
+
+  assert.deepEqual(await queryOnce(url, "select tablename from pg_tables where schemaname = 'public'"), [])
+  assert.equal(status, 1)
+  assert.match(readFileSync(join(folder, 'problem.txt'), 'utf8'), /migrate/)
 })
 
 test('names the command when the template is missing', async () => {

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { App } from './app.ts'
-import { connectionOptions } from './database/connection.ts'
+import { connectionOptions, isUnderTest } from './database/connection.ts'
 import { db } from './database/db.ts'
 import { runMigrations } from './database/migrations.ts'
 import { prepareTestDatabases } from './database/test-databases.ts'
@@ -57,6 +57,9 @@ async function serve(app: App): Promise<void> {
 }
 
 async function migrate(app: App): Promise<void> {
+  if (isUnderTest(app)) {
+    throw new CommandError('migrate cannot run in a test file. The test database already has the tables.')
+  }
   await runMigrations(app, connectionOptions(app), console.log)
 }
 

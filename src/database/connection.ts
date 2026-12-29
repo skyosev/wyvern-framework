@@ -200,8 +200,21 @@ export function databaseOn(client: pg.Client, log: System['log']): Database {
 }
 
 const databases = new WeakMap<App, Database>()
+const appsUnderTest = new WeakSet<App>()
+
+/** From now on, nothing in this process reaches the application's own database by itself. */
+export function markUnderTest(app: App): void {
+  appsUnderTest.add(app)
+}
+
+export function isUnderTest(app: App): boolean {
+  return appsUnderTest.has(app)
+}
 
 export function databaseOf(app: App): Database {
+  if (isUnderTest(app)) {
+    throw new Error('This query ran outside a test. In a test file, use the client, models and `db` inside a test.')
+  }
   let database = databases.get(app)
   if (database === undefined) {
     database = openDatabase(connectionOptions(app), app.system.log)
