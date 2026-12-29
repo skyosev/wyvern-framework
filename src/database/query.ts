@@ -3,7 +3,7 @@ import type { RawBuilder } from 'kysely'
 import { abort } from '../errors.ts'
 import { currentScope, request } from '../scope.ts'
 import type { Scope } from '../scope.ts'
-import { columnName, columnNames, modelFrom, parseWholeNumber, readInteger, writeValue } from './columns.ts'
+import { columnList, columnName, modelFrom, parseWholeNumber, readInteger, writeValue } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
 import type { ModelClass, ModelDefinition } from './model.ts'
@@ -255,7 +255,7 @@ export class Query<M, R> extends Conditions<M, R> {
     const needsId = limit !== undefined && !this.#isOrderedById
     const order = needsId ? [...this.#order, sql.id('id')] : this.#order
     const rows = await this.#run(sql`
-      select ${sql.join(columnNames(this.#model).map((name) => sql.id(name)))} ${this.#from(required)}
+      select ${columnList(this.#model)} ${this.#from(required)}
       ${order.length === 0 ? sql`` : sql`order by ${sql.join(order)}`}
       ${limitedTo(limit)} offset ${parameter(offset)}
     `)

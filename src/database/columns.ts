@@ -1,3 +1,4 @@
+import { sql } from 'kysely'
 import type { ModelDefinition } from './model.ts'
 
 export interface Flags {
@@ -112,8 +113,9 @@ export function columnName(model: ModelDefinition, name: string): string {
   return snakeCase(name)
 }
 
-export function columnNames(model: ModelDefinition): string[] {
-  return Object.keys(model.columns).map(snakeCase)
+/** The columns for `select` and `returning`. The type is `unknown`, so that no declaration shows Kysely. */
+export function columnList(model: ModelDefinition): unknown {
+  return sql.join(Object.keys(model.columns).map((name) => sql.id(snakeCase(name))))
 }
 
 function snakeCase(name: string): string {

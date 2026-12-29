@@ -1,5 +1,5 @@
 import { sql } from 'kysely'
-import { columnName, columnNames, FROM_DATABASE, isHidden, modelFrom, readRow, writeValue } from './columns.ts'
+import { columnList, columnName, FROM_DATABASE, isHidden, modelFrom, readRow, writeValue } from './columns.ts'
 import type { Column, Columns } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
@@ -202,10 +202,6 @@ function storedValues(model: ModelDefinition, values: object, timestamps: string
   return new Map(
     [...filled, ...given].map(([name, value]) => [columnName(model, name), writeValue(model, name, value)]),
   )
-}
-
-function columnList(model: ModelDefinition) {
-  return sql.join(columnNames(model).map((name) => sql.id(name)))
 }
 
 function run(statement: Statement) {
