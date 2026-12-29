@@ -177,6 +177,16 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     }
     await mustRun(copy, 'npm', ['run', 'types:check'])
 
+    // An application may check the declarations of its packages too. Other packages can have errors of their own there.
+    const libraryCheck = ['exec', '--', 'tsc', '-p', 'tsconfig.server.json', '--skipLibCheck', 'false']
+    const { status, output: libraryErrors } = await runIn(copy, 'npm', libraryCheck)
+    // The statuses of a compiler that checked the files, without and with type errors.
+    assert.ok(status === 0 || status === 2, libraryErrors)
+    assert.deepEqual(
+      libraryErrors.split('\n').filter((line) => line.includes('node_modules/laravel')),
+      [],
+    )
+
     // Types that are `any` also pass the check above, so one refused line must be refused.
     const models = join(copy, 'app/types/models.ts')
     const lines = readFileSync(models, 'utf8').split('\n')
