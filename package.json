@@ -1,0 +1,30 @@
+{
+  "name": "laravel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./dist/index.js",
+    "./testing": "./dist/testing.js"
+  },
+  "scripts": {
+    "types:check": "tsc -p tsconfig.json",
+    "test": "node --test --test-force-exit \"test/*.test.ts\"",
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.2.0",
+    "hono": "5.0.6"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}

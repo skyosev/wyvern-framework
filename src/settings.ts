@@ -1,0 +1,71 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseEnv } from 'node:util'
+
+export interface System {
+  env: Record<string, string | undefined>
+  root: string
+  log(message: string, error?: unknown): void
+}
+
+export interface Settings {
+  appName: string
+  appEnv: string
+  appKey: string | undefined
+  appDebug: boolean
+  appUrl: URL
+  serverHost: string
+  serverPort: number
+  /** In seconds. */
+  serverShutdownTimeout: number
+}
+
+const HIGHEST_PORT = 65_535
+const LONGEST_TIMER_IN_SECONDS = 2_147_483
+
+export function readSettings(system: System): Settings {
+  const values = { ...readEnvFile(system.root), ...system.env }
+  const read = (key: string, fallback: string) => values[key] || fallback
+
+  const wrong = (key: string, expected: string) => new Error(`${key} must be ${expected}, not "${values[key]}".`)
+
+  const readBoolean = (key: string, fallback: string): boolean => {
+    const value = read(key, fallback)
+    if (value !== 'true' && value !== 'false') throw wrong(key, 'true or false')
+    return value === 'true'
+  }
+
+  const readWholeNumber = (key: string, fallback: string, highest: number): number => {
+    const value = read(key, fallback)
+    if (!/^\d+$/.test(value) || Number(value) > highest) throw wrong(key, `a whole number from 0 to ${highest}`)
+    return Number(value)
+  }
+
+  const readUrl = (key: string, fallback: string): URL => {
+    const url = URL.parse(read(key, fallback))
+    if (url?.protocol !== 'http:' && url?.protocol !== 'https:') {
+      throw wrong(key, 'a URL that starts with http:// or https://')
+    }
+    return url
+  }
+
+  return {
+    appName: read('APP_NAME', 'Laravel'),
+    appEnv: read('APP_ENV', 'production'),
+    appKey: values.APP_KEY || undefined,
+    appDebug: readBoolean('APP_DEBUG', 'false'),
+    appUrl: readUrl('APP_URL', 'http://localhost'),
+    serverHost: read('SERVER_HOST', '127.0.0.1'),
+    serverPort: readWholeNumber('SERVER_PORT', '8000', HIGHEST_PORT),
+    serverShutdownTimeout: readWholeNumber('SERVER_SHUTDOWN_TIMEOUT', '20', LONGEST_TIMER_IN_SECONDS),
+  }
+}
+
+function readEnvFile(root: string): NodeJS.Dict<string> {
+  try {
+    return parseEnv(readFileSync(join(root, '.env'), 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw error
+  }
+}
