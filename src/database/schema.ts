@@ -5,13 +5,16 @@ import { currentDatabase } from './connection.ts'
 /** Postgres cuts a longer name off without an error, and nothing would then find the index by its name. */
 const LONGEST_NAME = 63
 
+/** A symbol, so that no default of a caller can be taken for it. */
+const CURRENT_TIMESTAMP: unique symbol = Symbol('current_timestamp')
+
 type IndexKind = 'index' | 'unique'
 
 interface Column {
   name: string
   type: string
   isNullable: boolean
-  default?: RawBuilder<unknown>
+  default?: string | number | boolean | typeof CURRENT_TIMESTAMP
   references?: { table: string; onDelete?: 'cascade' | 'set null' | 'restrict' | undefined }
   indexes: IndexKind[]
 }
@@ -29,8 +32,7 @@ export class TableColumn {
   }
 
   default(value: string | number | boolean): this {
-    // Postgres accepts no parameters here.
-    this.#column.default = sql.lit(value)
+    this.#column.default = value
     return this
   }
 
@@ -95,11 +97,11 @@ export class Table {
 
   timestamps(): void {
     for (const name of ['created_at', 'updated_at']) {
-      this.#add(name, 'timestamptz(3)', sql`current_timestamp`)
+      this.#add(name, 'timestamptz(3)', CURRENT_TIMESTAMP)
     }
   }
 
-  #add(name: string, type: string, defaultValue?: RawBuilder<unknown>): TableColumn {
+  #add(name: string, type: string, defaultValue?: Column['default']): TableColumn {
     const column: Column = { name, type, isNullable: false, indexes: [] }
     if (defaultValue !== undefined) column.default = defaultValue
     this.#columns.push(column)
@@ -127,7 +129,10 @@ function createTable(table: string, columns: Column[]) {
 function definitionOf({ name, type, isNullable, default: value, references }: Column): RawBuilder<unknown> {
   const parts = [sql.id(name), sql.raw(type)]
   if (!isNullable) parts.push(sql`not null`)
-  if (value !== undefined) parts.push(sql`default ${value}`)
+  if (value !== undefined) {
+    // Postgres accepts no parameters here.
+    parts.push(sql`default ${value === CURRENT_TIMESTAMP ? sql`current_timestamp` : sql.lit(value)}`)
+  }
   if (references !== undefined) {
     parts.push(sql`references ${sql.id(references.table)} (${sql.id('id')})`)
     if (references.onDelete !== undefined) parts.push(sql`on delete ${sql.raw(references.onDelete)}`)
