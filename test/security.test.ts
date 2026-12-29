@@ -145,6 +145,8 @@ test('adds the headers to a response that cannot be changed', async () => {
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
 })
 
-test('refuses a trusted host that is not a host name', () => {
-  assert.throws(() => makeWatcher({ trustedHosts: ['a b'] }), /trustedHosts/)
-})
+for (const entry of ['a b', 'http://example.org', 'a@example.org', '*', '.example.org', '*.*.example.org', '']) {
+  test(`refuses a trusted host that is not a host name: "${entry}"`, () => {
+    assert.throws(() => makeWatcher({ trustedHosts: [entry] }), /trustedHosts/)
+  })
+}

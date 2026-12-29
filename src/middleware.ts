@@ -64,13 +64,16 @@ function useForwardedAddress({ headers, url }: Request): void {
   if (protocol === 'http' || protocol === 'https') url.protocol = protocol
 
   const host = firstValue('x-forwarded-host')
-  // The setters of URL do not throw. They use a part of a wrong value.
-  const isHost = !/[/\\?#@\s]/.test(host) && URL.canParse(`http://${host}`)
-  if (isHost) {
+  if (parseHost(host) !== null) {
     // A host without a port would keep the port of the request.
     url.port = ''
     url.host = host
   }
+}
+
+/** Gives `null` for text that is more or less than a host, because a URL would use only a part of it. */
+function parseHost(host: string): URL | null {
+  return /^\.|[/\\?#@*\s]/.test(host) ? null : URL.parse(`http://${host}`)
 }
 
 const SECURITY_HEADERS = { 'x-frame-options': 'SAMEORIGIN', 'x-content-type-options': 'nosniff' }
@@ -97,8 +100,14 @@ export function checkHost(settings: Settings, config: AppConfig): Middleware {
   const exact = new Set([appHost])
   const suffixes = [`.${appHost}`]
   for (const entry of config.trustedHosts) {
-    if (entry.startsWith('*.')) suffixes.push(`.${hostnameOf(entry.slice('*.'.length))}`)
-    else exact.add(hostnameOf(entry))
+    const isWildcard = entry.startsWith('*.')
+    // The name as a URL writes it, in lower case and with other letters encoded.
+    const hostname = parseHost(isWildcard ? entry.slice('*.'.length) : entry)?.hostname
+    if (hostname === undefined) {
+      throw new Error(`trustedHosts has "${entry}", which is not a host name such as example.org or *.example.org.`)
+    }
+    if (isWildcard) suffixes.push(`.${hostname}`)
+    else exact.add(hostname)
   }
 
   return (request, next) => {
@@ -107,11 +116,4 @@ export function checkHost(settings: Settings, config: AppConfig): Middleware {
     if (settings.appEnv === 'production' && !isTrusted) throw new HttpError(400)
     return next(request)
   }
-}
-
-/** The name as a URL writes it, in lower case and with other letters encoded. */
-function hostnameOf(host: string): string {
-  const url = URL.parse(`http://${host}`)
-  if (url === null) throw new Error(`trustedHosts has "${host}", which is not a host name.`)
-  return url.hostname
 }

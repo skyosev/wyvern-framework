@@ -1,4 +1,4 @@
-import type { Server } from 'node:http'
+import type { Server, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { serve as listen } from '@hono/node-server'
 import type { App } from './app.ts'
@@ -13,7 +13,7 @@ export function startServer(app: App): Promise<AddressInfo> {
       hostname: serverHost,
       port: serverPort,
       overrideGlobalObjects: false,
-      fetch(adapted, { incoming }) {
+      async fetch(adapted, { incoming, outgoing }) {
         // The constructor of a native request refuses this method.
         if (adapted.method === 'TRACE') return new Response(null, { status: 501 })
         // The adapter's own object passes `instanceof Request`, but `new Request(object)` throws.
@@ -24,7 +24,11 @@ export function startServer(app: App): Promise<AddressInfo> {
           duplex: 'half',
           signal: adapted.signal,
         })
-        return app.handle(raw, { remoteAddress: incoming.socket.remoteAddress })
+        const response = await app.handle(raw, { remoteAddress: incoming.socket.remoteAddress })
+        // Else a busy client sends its next request on this connection, just when the server closes it.
+        const isStopping = !server.listening
+        if (isStopping) (outgoing as ServerResponse).setHeader('connection', 'close')
+        return response
       },
     },
     (address) => {

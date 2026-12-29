@@ -174,10 +174,40 @@ test('finishes a request after SIGTERM', async (t) => {
   await wait(100)
   await assert.rejects(once(connect(port, '127.0.0.1'), 'connect'), { code: 'ECONNREFUSED' })
   const [response] = await answered
+  assert.equal(response.headers.connection, 'close')
   assert.equal(await text(response), 'done')
   await connectionClosed
   assertBetween(await ended, 0, 2)
   assert.deepEqual(await exited, { status: 0, signal: null })
+})
+
+test('answers every request of busy connections while it stops', async (t) => {
+  const { child, port, exited } = await startServer(t)
+  const failures: string[] = []
+  let answered = 0
+  const visitAgainAndAgain = async () => {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+    t.after(() => agent.destroy())
+    while (true) {
+      const outgoing = httpRequest({ port, host: '127.0.0.1', path: '/slow', agent }).end()
+      try {
+        const [response] = (await once(outgoing, 'response')) as [IncomingMessage]
+        await text(response)
+        answered++
+      } catch (error) {
+        failures.push((error as NodeJS.ErrnoException).code ?? String(error))
+        return
+      }
+    }
+  }
+  const visitors = Array.from({ length: 20 }, visitAgainAndAgain)
+  while (answered < 20) await wait(5)
+
+  child.kill('SIGTERM')
+
+  assertBetween(await secondsUntil(exited), 0, 2)
+  await Promise.all(visitors)
+  assert.deepEqual(new Set(failures), new Set(['ECONNREFUSED']))
 })
 
 test('stops waiting after the limit', async (t) => {
