@@ -37,6 +37,13 @@ test('treats an empty value as not set', () => {
   assert.equal(settingsOf('APP_NAME=file', { APP_NAME: '' }).appName, 'Laravel')
 })
 
+test('does not read the next line as the value of a key with only a space', () => {
+  for (const file of ['APP_KEY= \nAPP_NAME=x\n', 'APP_KEY=\t\r\nAPP_NAME=x\r\n', 'export APP_KEY = \n\nAPP_NAME=x']) {
+    const { appKey, appName } = settingsOf(file)
+    assert.deepEqual({ appKey, appName }, { appKey: undefined, appName: 'x' }, JSON.stringify(file))
+  }
+})
+
 const wrongValues: [key: string, value: string][] = [
   ['APP_DEBUG', 'yes'],
   ['SERVER_PORT', '80a'],

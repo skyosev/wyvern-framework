@@ -12,7 +12,12 @@ export type Middleware = (request: Request, next: Next) => Response | Promise<Re
 export function pipeline(app: App, list: readonly Middleware[], handler: Handler): Next {
   const guarded = (layer: Handler): Next => async (request) => {
     try {
-      return await layer(request)
+      const response: unknown = await layer(request)
+      const isUsable = response instanceof Response && response.type !== 'error'
+      if (!isUsable) {
+        throw new TypeError('A handler or a middleware must return a Response, and not Response.error(). Is a `return` missing?')
+      }
+      return response
     } catch (error) {
       return renderError(error, request, app)
     }

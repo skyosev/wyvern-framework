@@ -63,9 +63,17 @@ export function readSettings(system: System): Settings {
 
 function readEnvFile(root: string): NodeJS.Dict<string> {
   try {
-    return parseEnv(readFileSync(join(root, '.env'), 'utf8'))
+    return parseEnvText(readFileSync(join(root, '.env'), 'utf8'))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
     throw error
   }
+}
+
+/**
+ * Node reads the line after `KEY= `, with a space at the end, as the value of KEY.
+ * A line like that inside a quoted value loses its space too.
+ */
+export function parseEnvText(text: string): NodeJS.Dict<string> {
+  return parseEnv(text.replace(/^([ \t]*(?:export[ \t]+)?[\w.-]+[ \t]*=)[ \t]+$/gm, '$1'))
 }

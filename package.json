@@ -18,7 +18,7 @@
   },
   "scripts": {
     "types:check": "tsc -p tsconfig.json && node src/bin/syntax.ts tsconfig.json",
-    "test": "node --test --test-force-exit \"test/*.test.ts\"",
+    "test": "node --test --test-force-exit --test-timeout=30000 \"test/*.test.ts\"",
     "test:acceptance": "node --test \"acceptance/*.test.ts\"",
     "build": "tsc -p tsconfig.build.json && chmod +x dist/bin/syntax.js",
     "prepack": "npm run types:check && npm run build"

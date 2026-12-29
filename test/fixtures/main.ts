@@ -26,6 +26,7 @@ const app = createApp({
       route.get('/raw', (request) => new Response(new Request(request.raw).url))
       route.get('/url', (request) => new Response(request.url.href))
       route.post('/echo', async (request) => {
+        console.log('echo started')
         const { a } = await request.input()
         console.log('echo read')
         return new Response(String(String(a).length))

@@ -52,10 +52,16 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
 async function readBytes(raw: globalThis.Request): Promise<Buffer> {
   const chunks: Uint8Array[] = []
   let size = 0
-  for await (const chunk of raw.body ?? []) {
-    size += chunk.byteLength
-    if (size > BODY_LIMIT) throw new HttpError(413)
-    chunks.push(chunk)
+  try {
+    for await (const chunk of raw.body ?? []) {
+      size += chunk.byteLength
+      if (size > BODY_LIMIT) throw new HttpError(413)
+      chunks.push(chunk)
+    }
+  } catch (error) {
+    // The client has gone. That is not a failure of the server, so it must not reach the log as one.
+    if (raw.signal.aborted) throw new HttpError(400)
+    throw error
   }
   return Buffer.concat(chunks)
 }

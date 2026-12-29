@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isDeepStrictEqual, parseEnv } from 'node:util'
+import { isDeepStrictEqual } from 'node:util'
 import type { App } from './app.ts'
 import { startServer } from './server.ts'
+import { parseEnvText } from './settings.ts'
 
 /** A failure that the user can repair. It is shown without a stack. */
 class CommandError extends Error {}
@@ -82,7 +83,7 @@ function generateKey(app: App): void {
   const example = join(app.system.root, '.env.example')
   const source = [file, example].find((path) => existsSync(path))
   const before = source === undefined ? '' : readFileSync(source, 'utf8')
-  const valuesBefore = parseEnv(before)
+  const valuesBefore = parseEnvText(before)
   if (valuesBefore.APP_KEY) {
     throw new CommandError(
       `APP_KEY already has a value in ${source}. A new key makes old sessions and cookies unreadable. ` +
@@ -94,7 +95,7 @@ function generateKey(app: App): void {
   const line = `APP_KEY=${key}`
   const after = withKeyLine(before, line)
   // The line can be a part of a longer quoted value.
-  if (!isDeepStrictEqual({ ...parseEnv(after) }, { ...valuesBefore, APP_KEY: key })) {
+  if (!isDeepStrictEqual({ ...parseEnvText(after) }, { ...valuesBefore, APP_KEY: key })) {
     throw new CommandError(`The key cannot be added to ${file} without a change to another value. Add this line:\n${line}`)
   }
   writeFileSync(file, after, { mode: 0o600 })

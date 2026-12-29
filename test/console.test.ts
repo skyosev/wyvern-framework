@@ -158,6 +158,20 @@ test('limits a body over HTTP', async (t) => {
   assert.equal(await postBody(port, bodyOf(TWO_MIB), chunked), 200)
 })
 
+test('does not log a client that leaves during an upload', async (t) => {
+  const { address, port, output, printed } = await startServer(t)
+  const socket = connect(port, '127.0.0.1')
+  socket.write('POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"a":')
+  await printed('echo started')
+
+  socket.destroy()
+  await wait(100)
+
+  assert.equal(await readText(address), 'ok')
+  assert.equal(output.stderr, '')
+  assert.doesNotMatch(output.stdout, /echo read/)
+})
+
 test('finishes a request after SIGTERM', async (t) => {
   const { child, port, printed, exited } = await startServer(t)
   const agent = new Agent({ keepAlive: true })
@@ -284,6 +298,13 @@ test('writes a key', async (t) => {
 
   assert.equal(status, 0)
   assert.match(file ?? '', new RegExp(`^APP_NAME=x\n${NEW_KEY}\n# end\n$`))
+})
+
+test('writes a key where the file has only a space', async (t) => {
+  const { status, file } = await generateKey(t, { files: { '.env': 'APP_KEY= \nAPP_NAME= \nAPP_DEBUG=true\n' } })
+
+  assert.equal(status, 0)
+  assert.match(file ?? '', new RegExp(`^${NEW_KEY}\nAPP_NAME= \nAPP_DEBUG=true\n$`))
 })
 
 test('writes another key each time', async (t) => {

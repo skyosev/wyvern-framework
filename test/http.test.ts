@@ -215,6 +215,31 @@ test('answers when the thrown value is not an error', async () => {
   }
 })
 
+const notResponses: [name: string, value: unknown][] = [
+  ['undefined', undefined],
+  ['a plain object', { a: 1 }],
+  ['Response.error()', Response.error()],
+]
+
+for (const [name, value] of notResponses) {
+  test(`names the mistake when a handler or a middleware returns ${name}`, async () => {
+    const { app, logs } = makeApp({
+      web(route) {
+        route.get('/handler', () => value as Response)
+        route.get('/middleware', ok).middleware(() => value as Response)
+      },
+    })
+
+    for (const path of ['/handler', '/middleware']) {
+      const response = await send(app, path)
+      assert.equal(response.status, 500)
+      assertSecurityHeaders(response)
+    }
+    assert.equal(logs.length, 2)
+    for (const { error } of logs) assert.match(String(error), /must return a Response/)
+  })
+}
+
 test('serves a file of public/', async () => {
   const root = temporaryFolder({ 'public/build/a.css': 'a {}', 'public/my file é.txt': 'ok' })
   const { app } = makeApp({ root })
