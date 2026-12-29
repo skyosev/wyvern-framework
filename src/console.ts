@@ -3,6 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { App } from './app.ts'
+import { connectionOptions } from './database/connection.ts'
+import { runMigrations } from './database/migrations.ts'
 import { CommandError } from './errors.ts'
 import { runInScope } from './scope.ts'
 import { startServer } from './server.ts'
@@ -14,6 +16,7 @@ const commands = new Map<string, (app: App) => void | Promise<void>>([
   ['serve', serve],
   ['route:list', listRoutes],
   ['key:generate', generateKey],
+  ['migrate', migrate],
 ])
 
 export async function run(app: App, args: string[] = process.argv.slice(2)): Promise<void> {
@@ -44,6 +47,10 @@ async function serve(app: App): Promise<void> {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
     throw new CommandError(`${host}:${serverPort} is already in use.`)
   }
+}
+
+async function migrate(app: App): Promise<void> {
+  await runMigrations(app, connectionOptions(app), console.log)
 }
 
 function listRoutes(app: App): void {

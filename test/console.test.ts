@@ -378,6 +378,6 @@ test('names the commands after an unknown one', async (t) => {
     const { exited, output } = start(t, [name])
 
     assert.equal((await exited).status, 1)
-    for (const command of ['serve', 'route:list', 'key:generate']) assert.ok(output.stderr.includes(command))
+    for (const command of ['serve', 'route:list', 'key:generate', 'migrate']) assert.ok(output.stderr.includes(command))
   }
 })

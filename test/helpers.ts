@@ -6,6 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { inspect } from 'node:util'
 import { createApp } from '../src/app.ts'
 import type { App, AppConfig, Connection } from '../src/app.ts'
+import type { Migration } from '../src/database/migrations.ts'
 import type { Router } from '../src/routing.ts'
 
 export interface AppParts {
@@ -14,6 +15,7 @@ export interface AppParts {
   config?: Partial<AppConfig>
   env?: Record<string, string | undefined>
   root?: string
+  migrations?: readonly Migration[]
 }
 
 export interface LogEntry {
@@ -23,13 +25,15 @@ export interface LogEntry {
 
 const FOLDER_WITHOUT_ENV_AND_PUBLIC = import.meta.dirname
 
-export function makeApp({ web, api, config, env, root }: AppParts = {}): { app: App; logs: LogEntry[] } {
+export function makeApp(parts: AppParts = {}): { app: App; logs: LogEntry[] } {
+  const { web, api, config, env, root, migrations = [] } = parts
   const logs: LogEntry[] = []
   const nothing = () => {}
   const app = createApp(
     {
       config: { trustedProxies: [], trustedHosts: [], ...config },
       routes: { web: web ?? nothing, api: api ?? nothing },
+      migrations,
     },
     {
       env: env ?? {},

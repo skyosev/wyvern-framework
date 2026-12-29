@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono } from 'hono'
+import type { Migration } from './database/migrations.ts'
 import { HttpError } from './errors.ts'
 import { addSecurityHeaders, checkHost, pipeline, trustProxies } from './middleware.ts'
 import type { Next } from './middleware.ts'
@@ -21,6 +22,7 @@ export interface AppConfig {
 export interface AppOptions {
   config: AppConfig
   routes: { web: (route: Router) => void; api: (route: Router) => void }
+  migrations?: readonly Migration[]
 }
 
 export interface Connection {
@@ -31,6 +33,7 @@ export interface App {
   readonly settings: Settings
   readonly system: System
   readonly routes: readonly Route[]
+  readonly migrations: readonly Migration[]
   handle(raw: globalThis.Request, connection?: Connection): Promise<Response>
 }
 
@@ -40,7 +43,10 @@ interface Deadline {
   timer: NodeJS.Timeout | undefined
 }
 
-export function createApp({ config, routes: register }: AppOptions, replaced: Partial<System> = {}): App {
+export function createApp(
+  { config, routes: register, migrations = [] }: AppOptions,
+  replaced: Partial<System> = {},
+): App {
   const system: System = { env: process.env, root: process.cwd(), log: console.error, ...replaced }
   const settings = readSettings(system)
 
@@ -68,6 +74,7 @@ export function createApp({ config, routes: register }: AppOptions, replaced: Pa
     settings,
     system,
     routes,
+    migrations,
     async handle(raw, connection = {}) {
       const deadline: Deadline = { controller: new AbortController(), timer: undefined }
       const scope = openScope({ app, signal: deadline.controller.signal })
