@@ -27,7 +27,7 @@ export async function ownDatabase(): Promise<{ url: string; client: pg.Client; n
 }
 
 /** Also drops the test databases that an application made from this one, because their names start with its name. */
-async function dropDatabases(start: string): Promise<void> {
+export async function dropDatabases(start: string): Promise<void> {
   const databases = await queryOnce(SERVER, 'select datname from pg_database where starts_with(datname, $1)', [start])
   for (const { datname } of databases) {
     await queryOnce(SERVER, `drop database ${pg.escapeIdentifier(datname)} with (force)`)

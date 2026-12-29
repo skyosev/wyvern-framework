@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { cpSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import {
+  cpSync,
+  existsSync,
+  globSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { availableParallelism, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import { dropDatabases, queryOnce, urlOf } from '../test/database.ts'
 
 const FRAMEWORK = resolve(import.meta.dirname, '..')
 const STARTER = resolve(FRAMEWORK, '../typescript')
@@ -31,14 +44,27 @@ function linkPackages(copy: string): void {
   symlinkSync(join(STARTER, 'node_modules'), join(copy, 'node_modules'))
 }
 
+/** The tests of an application make their databases from this one, and their names start with its name. */
+function unusedDatabase(t: TestContext): { name: string; url: string } {
+  const name = `laravel_acceptance_${randomBytes(4).toString('hex')}`
+  t.after(() => dropDatabases(name))
+  return { name, url: urlOf(name) }
+}
+
+async function ownDatabase(t: TestContext): Promise<string> {
+  const { name, url } = unusedDatabase(t)
+  await queryOnce(urlOf('postgres'), `create database ${name}`)
+  return url
+}
+
 interface Result {
   status: number | string | null | undefined
   output: string
 }
 
 /** Runs the command without the variables that npm and the test runner give to this process. */
-function runIn(folder: string, command: string, args: string[]): Promise<Result> {
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME }
+function runIn(folder: string, command: string, args: string[], added: Record<string, string> = {}): Promise<Result> {
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...added }
   return new Promise((done) => {
     execFile(command, args, { cwd: folder, env }, (error, stdout, stderr) =>
       done({ status: error === null ? 0 : error.code, output: stdout + stderr }),
@@ -46,8 +72,8 @@ function runIn(folder: string, command: string, args: string[]): Promise<Result>
   })
 }
 
-async function mustRun(folder: string, command: string, args: string[]): Promise<string> {
-  const { status, output } = await runIn(folder, command, args)
+async function mustRun(folder: string, command: string, args: string[], env?: Record<string, string>): Promise<string> {
+  const { status, output } = await runIn(folder, command, args, env)
   assert.equal(status, 0, output)
   return output
 }
@@ -109,12 +135,14 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
 
   test('runs from an installed package without a build', async (t) => {
     const copy = copyStarter(t)
+    const env = { DATABASE_URL: await ownDatabase(t) }
     await mustRun(copy, 'npm', ['install', join(packed, 'laravel-0.1.0.tgz')])
     await mustRun(copy, process.execPath, ['main.ts', 'key:generate'])
+    await mustRun(copy, process.execPath, ['main.ts', 'migrate'], env)
 
     const server = spawn(process.execPath, ['main.ts', 'serve'], {
       cwd: copy,
-      env: { PATH: process.env.PATH, SERVER_PORT: '0' },
+      env: { PATH: process.env.PATH, SERVER_PORT: '0', ...env },
     })
     t.after(() => server.kill('SIGKILL'))
     let output = ''
@@ -127,6 +155,7 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     const response = await fetch(`${address}/api/version`)
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), { laravel: '0.1.0' })
+    await mustRun(copy, 'npm', ['test'], env)
 
     const own = globSync('**/*.js', { cwd: copy, exclude: ['node_modules'] })
     assert.deepEqual(own, [])
@@ -139,7 +168,86 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
       [],
     )
 
+    // The other tests reach the framework through a link to its checkout, which has the packages for development. Only
+    // here do the types of models come from the published declarations alone.
+    mkdirSync(join(copy, 'app/types'))
+    for (const name of globSync('*.ts', { cwd: join(FRAMEWORK, 'test/types') })) {
+      const source = readFileSync(join(FRAMEWORK, 'test/types', name), 'utf8')
+      writeFileSync(join(copy, 'app/types', name), source.replaceAll('../../src/index.ts', 'laravel'))
+    }
     await mustRun(copy, 'npm', ['run', 'types:check'])
+
+    // Types that are `any` also pass the check above, so one refused line must be refused.
+    const models = join(copy, 'app/types/models.ts')
+    const lines = readFileSync(models, 'utf8').split('\n')
+    const refused = lines.indexOf("  Post.query().where('nope', 1)")
+    assert.match(lines[refused - 1] ?? '', /\/\/ @ts-expect-error/)
+    writeFileSync(models, lines.toSpliced(refused - 1, 1).join('\n'))
+
+    const unchecked = await checkTypes(copy)
+
+    // The status of the compiler for a type error.
+    assert.equal(unchecked.status, 2, unchecked.output)
+    const errors = unchecked.output.split('\n').filter((line) => line.includes('error TS'))
+    assert.equal(errors.length, 1, unchecked.output)
+    // The removed line moved the refused one up, to the number that its index had.
+    assert.ok(errors[0]?.startsWith(`app/types/models.ts(${refused},`), unchecked.output)
+  })
+
+  test('stores posts from an empty database', async (t) => {
+    const copy = copyStarter(t)
+    linkPackages(copy)
+    const url = await ownDatabase(t)
+
+    for (const command of ['migrate', 'migrate', 'db:seed', 'db:seed']) {
+      await mustRun(copy, process.execPath, ['main.ts', command], { DATABASE_URL: url })
+    }
+
+    const tables = await queryOnce(url, `select tablename from pg_tables where schemaname = 'public' order by 1`)
+    assert.deepEqual(
+      tables.map(({ tablename }) => tablename),
+      ['migrations', 'posts', 'users'],
+    )
+    const [index] = await queryOnce(url, `select indexdef from pg_indexes where indexname = 'posts_title_unique'`)
+    assert.match(index?.indexdef ?? '', /^CREATE UNIQUE INDEX .* \(title\)$/)
+    const [counts] = await queryOnce(
+      url,
+      `select (select count(*)::int from migrations) as migrations, (select count(*)::int from users) as users,
+        (select count(*)::int from posts) as posts`,
+    )
+    assert.deepEqual(counts, { migrations: 2, users: 1, posts: 0 })
+  })
+
+  test('names the statement for a missing database', async (t) => {
+    const copy = copyStarter(t)
+    linkPackages(copy)
+    const env = { DATABASE_URL: unusedDatabase(t).url }
+
+    for (const [command, args] of [
+      [process.execPath, ['main.ts', 'migrate']],
+      ['npm', ['test']],
+    ] as const) {
+      const { status, output } = await runIn(copy, command, [...args], env)
+
+      assert.equal(status, 1, output)
+      assert.match(output, /create database/)
+    }
+  })
+
+  test('runs its tests twice at the same time', async (t) => {
+    const copy = copyStarter(t)
+    linkPackages(copy)
+    const url = await ownDatabase(t)
+    // Gives the application's database the table that must stay empty.
+    await mustRun(copy, process.execPath, ['main.ts', 'migrate'], { DATABASE_URL: url })
+
+    const npmTest = () => runIn(copy, 'npm', ['test'], { DATABASE_URL: url })
+    const first = npmTest()
+    await wait(100)
+    const runs = await Promise.all([first, npmTest()])
+
+    for (const { status, output } of runs) assert.equal(status, 0, output)
+    assert.deepEqual(await queryOnce(url, 'select id from posts'), [])
   })
 
   test('passes on a fresh starter', async (t) => {
