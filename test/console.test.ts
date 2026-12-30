@@ -13,7 +13,7 @@ import { text } from 'node:stream/consumers'
 import { setTimeout as wait } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 import { ownDatabase } from './database.ts'
-import { temporaryFolder } from './helpers.ts'
+import { eventually, temporaryFolder } from './helpers.ts'
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/main.ts')
 const KEY = `base64:${Buffer.alloc(32).toString('base64')}`
@@ -396,3 +396,40 @@ test('asks for an equals sign before a pattern', async (t) => {
     assert.equal(output.stdout, '')
   }
 })
+
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
+}
+
+// The two limits for the end of the processes are together shorter than the slow test, so it fails when that test ends
+// by itself, and a process that is left after a failure ends soon.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  test(`stops the tests on ${signal}`, async (t) => {
+    const files = {
+      'tests/slow.test.ts': `
+        import { writeFileSync } from 'node:fs'
+        import { test } from 'node:test'
+        import { setTimeout as wait } from 'node:timers/promises'
+        test('waits', async () => {
+          writeFileSync('pid.txt', String(process.pid))
+          await wait(10_000)
+        })
+      `,
+    }
+    const { child, folder } = start(t, ['test'], { files })
+    const pidFile = join(folder, 'pid.txt')
+    await eventually(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '', 5000)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+
+    child.kill(signal)
+
+    // Not `exited`: it waits for every process that holds the output, and has no limit of its own.
+    await eventually(() => child.exitCode !== null || child.signalCode !== null, 3000)
+    assert.equal(child.exitCode, 1)
+    await eventually(() => !isRunning(pid), 2000)
+  })
+}

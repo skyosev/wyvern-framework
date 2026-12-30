@@ -17,6 +17,7 @@ import { parseEnvText } from './settings.ts'
 const DEFAULT_COMMAND = 'serve'
 const TEST_FILES = 'tests/**/*.test.ts'
 const PATTERN_OPTIONS = ['--test-name-pattern', '--test-skip-pattern']
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT'] as const
 
 const commands = new Map<string, (app: App, args: string[]) => void | Promise<void>>([
   ['serve', serve],
@@ -89,9 +90,18 @@ async function runTests(app: App, args: string[]): Promise<void> {
     cwd: app.system.root,
     stdio: 'inherit',
   })
-  const [status] = await once(child, 'close')
-  // A signal that ended the tests leaves no status.
-  process.exitCode = status ?? 1
+  // A signal can reach only this process, and the tests would then run on. `on`, so that a second Ctrl+C does not end
+  // this process before the tests.
+  const stop = (signal: NodeJS.Signals) => child.kill(signal)
+  for (const signal of STOP_SIGNALS) process.on(signal, stop)
+  try {
+    const [status] = await once(child, 'close')
+    // A signal that ended the tests leaves no status.
+    process.exitCode = status ?? 1
+  } finally {
+    // `run` is public, and a process can call it more than once.
+    for (const signal of STOP_SIGNALS) process.off(signal, stop)
+  }
 }
 
 function listRoutes(app: App): void {
