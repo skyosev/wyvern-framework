@@ -1,0 +1,130 @@
+// Compiled and never run. An unused `@ts-expect-error` is an error itself, so the compiler checks both functions.
+import type { Json, Request } from '../../src/index.ts'
+import { Comment, Post, User } from './blog.ts'
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+type IsAny<T> = 0 extends 1 & T ? true : false
+
+function holds<_T extends true>(): void {}
+
+export async function valid(request: Request, post: Post, user: User, flag: boolean) {
+  // nested, filtered, ordered, limited
+  const page = await Post.query()
+    .with('user')
+    .with('comments', (comments) => comments.where('approved', true).latest().limit(3).with('user'))
+    .firstOrFail()
+  holds<Equal<typeof page.user.value.name, string>>()
+  const [comment] = page.comments.value
+  holds<Equal<IsAny<typeof comment>, false>>()
+  holds<Equal<NonNullable<typeof comment>['user']['value']['name'], string>>()
+  const sent = {} as Json<typeof page>
+  holds<Equal<(typeof sent.comments)[number]['user']['name'], string>>()
+  holds<Equal<(typeof sent.comments)[number]['commentableType'], 'post' | 'video'>>()
+
+  const deep = await User.query()
+    .with('posts', (posts) => posts.with('comments', (comments) => comments.with('user', (u) => u.with('letters'))))
+    .firstOrFail()
+  const deepest = deep.posts.value[0]!.comments.value[0]!.user.value.letters.value
+  holds<Equal<(typeof deepest)[number]['authorEmail'], string>>()
+
+  const example = await Post.query()
+    .with('user')
+    .with('comments', (comments) => comments.where('approved', true).latest().limit(10).with('user'))
+    .findOrFail(1)
+  example.comments.value[0]?.user.value.name
+
+  // a condition can leave a single model out
+  const filtered = await Post.query()
+    .with('editor', (editor) => editor.where('name', 'a').with('posts'))
+    .with('user', (author) => author.with('posts'))
+    .firstOrFail()
+  holds<Equal<null extends typeof filtered.editor.value ? true : false, true>>()
+  filtered.editor.value?.posts.value
+  filtered.user.value.posts.value
+
+  // a query that starts from a relationship
+  await user.posts.query().where('publishedAt', null).latest().paginate()
+  user.posts.query().where('votes', 1).orWhere('votes', 2)
+  const nested = await request.model(user.posts.query().with('comments'))
+  holds<Equal<IsAny<typeof nested.comments.value>, false>>()
+
+  // create through a relationship
+  const created = await post.comments.create({ body: 'a', userId: 1 })
+  holds<Equal<typeof created, Comment>>()
+  await user.posts.create({ title: 'a', body: 'b' })
+  // fixed values can be several, and known only at the call
+  await user
+    .hasMany(Post, 'userId', { where: { body: flag ? 'a' : 'b', editorId: flag ? 1 : null } })
+    .create({ title: 'a' })
+  // create does not take a fixed value
+  await user.hasMany(Post, 'userId', { where: { body: 'a' } }).create({ title: 'a' })
+
+  // a callback that loads more in only one branch promises no more than both branches
+  const maybe = await Post.query()
+    .with('user', (u) => (flag ? u.with('posts') : u))
+    .firstOrFail()
+  maybe.user.value.name
+}
+
+interface NotExact {
+  one: 'user' | 'editor'
+  many: ('user' | 'editor')[]
+  either: readonly ['user'] | readonly ['editor']
+  optional: readonly ['user', 'editor'?]
+}
+
+export async function invalid(post: Post, user: User, names: NotExact, flag: boolean) {
+  // @ts-expect-error a name that is a union
+  Post.query().with(names.one)
+  // @ts-expect-error a list of unknown length
+  Post.query().with(...names.many)
+  // @ts-expect-error a choice between two lists
+  Post.query().with(...names.either)
+  // @ts-expect-error a list with an optional entry
+  Post.query().with(...names.optional)
+  // @ts-expect-error a column is not a relationship
+  Post.query().with('title')
+  // @ts-expect-error an unknown fixed value beside a correct one
+  post.hasMany(Comment, 'commentableId', { where: { commentableType: 'post', nope: 1 } })
+  // @ts-expect-error a fixed value that the column does not have
+  post.hasMany(Comment, 'commentableId', { where: { commentableType: 'pots' } })
+  // @ts-expect-error a callback that returns a query of another model
+  Post.query().with('comments', () => User.query())
+  // @ts-expect-error a callback that returns nothing
+  Post.query().with('comments', (q) => { q.with('user') })
+  // @ts-expect-error a name that is a union
+  Post.query().with(names.one, (q) => q.with('posts'))
+  // @ts-expect-error an unknown nested relationship
+  Post.query().with('user', (u) => u.with('nope'))
+  // @ts-expect-error an unknown column in a nested query
+  Post.query().with('comments', (c) => c.where('title', 'a'))
+  const maybe = await Post.query().with('user', (u) => (flag ? u.with('posts') : u)).firstOrFail()
+  // @ts-expect-error loaded in only one branch
+  maybe.user.value.posts.value
+  // @ts-expect-error the relationship sets the key
+  post.comments.create({ body: 'a', userId: 1, commentableId: 1 })
+  // @ts-expect-error a required field
+  post.comments.create({ body: 'a' })
+  // @ts-expect-error a condition would leave a user out, and the type promises one
+  Post.query().with('user', (u) => u.where('name', 'a'))
+  const maybeFixed: { body?: string } = flag ? { body: 'a' } : {}
+  // @ts-expect-error a fixed value that can be missing
+  user.hasMany(Post, 'userId', { where: maybeFixed })
+  // @ts-expect-error a fixed value for the key that the relationship sets
+  user.hasMany(Post, 'userId', { where: { userId: 2 } })
+  // @ts-expect-error a number compared with a text
+  user.hasMany(Post, 'userId', { ownKey: 'email' })
+  const maybeOptions: { where?: { body: string } } = flag ? { where: { body: 'a' } } : {}
+  // @ts-expect-error fixed values that can be missing as a whole
+  user.hasMany(Post, 'userId', maybeOptions)
+  const maybeAll: { where: { body: string } } | undefined = flag ? { where: { body: 'a' } } : undefined
+  // @ts-expect-error options that can be missing as a whole
+  user.hasMany(Post, 'userId', maybeAll)
+  const noBody: { body?: never } = {}
+  // @ts-expect-error a fixed value whose name can be missing
+  user.hasMany(Post, 'userId', { where: noBody })
+  // @ts-expect-error fixed values in the type, and none in the call
+  user.hasMany<typeof Post, 'userId', { where: { body: string } }>(Post, 'userId')
+  // @ts-expect-error a decimal compared with a text
+  post.belongsTo(User, 'price', { relatedKey: 'email' })
+}

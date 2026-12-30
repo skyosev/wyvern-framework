@@ -1,25 +1,49 @@
 import { sql } from 'kysely'
-import type { RawBuilder } from 'kysely'
 import { abort } from '../errors.ts'
 import { currentScope, request } from '../scope.ts'
 import type { Scope } from '../scope.ts'
-import { columnList, columnName, modelFrom, readInteger, writeValue } from './columns.ts'
+import { columnList, columnName, columnOf, modelFrom, readInteger, writeValue } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
+import { loadInto } from './loading.ts'
+import type { Load } from './loading.ts'
 import type { ModelClass, ModelDefinition } from './model.ts'
-import { Relation } from './relations.ts'
-import type { Exact, Loaded, RelationNames } from './relations.ts'
+import {
+  aliasOf,
+  checkKeys,
+  conditionsOf,
+  firstOf,
+  keyColumn,
+  matching,
+  rowsOf,
+  tableAt,
+  whereAll,
+} from './related-rows.ts'
+import type { Declaration, Expression, Rows } from './related-rows.ts'
+import { declarationOf } from './relations.ts'
+import type {
+  AlwaysNames,
+  chosen,
+  FilterableNames,
+  LoadedAs,
+  LoadedNames,
+  Names,
+  One,
+  RelatedOf,
+  RelatedRow,
+  RelationNames,
+} from './relations.ts'
 
 const OPERATORS = ['=', '!=', '<', '<=', '>', '>=', 'like', 'ilike', 'in', 'not in']
 const DIRECTIONS = ['asc', 'desc']
 const DEFAULT_PAGE_SIZE = 15
+/** The dot keeps it apart from every column of a model. */
+const OWNER_KEY = 'owner.key'
 
-type Expression = RawBuilder<unknown>
-type ItemOf<T> = NonNullable<T extends readonly (infer Item)[] ? Item : T>
-type RelatedConditions<X> = X extends Relation<infer T, infer R> ? Conditions<ItemOf<T>, R> : never
+type RelatedConditions<X> = Conditions<RelatedOf<X>, RelatedRow<X>>
 
 /** Undefined when there are no conditions. Not a method, because its type would show Kysely to applications. */
-let expressionOf: (conditions: Conditions<any, any>) => Expression | undefined
+export let expressionOf: (conditions: Conditions<any, any>) => Expression | undefined
 
 export class Conditions<M, R> {
   readonly #model: ModelDefinition
@@ -70,19 +94,8 @@ export class Conditions<M, R> {
 
   /** Finds the rows that have a related row, and with `refine` only a related row that matches it. */
   whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
-    const { related, ownKey, relatedKey } = Relation.linkOf(this.#model, name as string)
-    const inner = new Conditions<unknown, unknown>(related, this.#level + 1)
-    refine?.(inner as RelatedConditions<M[K]>)
-
-    const refinement = expressionOf(inner)
-    return this.#add(
-      'and',
-      sql`exists (
-        select 1 from ${sql.id(inner.#model.table)} as ${sql.id(inner.#alias)}
-        where ${inner.#column(relatedKey)} = ${this.#column(ownKey)}
-        ${refinement === undefined ? sql`` : sql`and (${refinement})`}
-      )`,
-    )
+    const declaration = declarationOf(this.#model, name as string)
+    return this.#add('and', sql`exists ${relatedValue(sql`1`, declaration, this.#level, refine)}`)
   }
 
   #add(joinedWith: 'and' | 'or', expression: Expression | undefined): this {
@@ -130,6 +143,48 @@ export class Conditions<M, R> {
   }
 }
 
+/** `(select <what> …)` from the rows that are related to the row at `level`. */
+function relatedValue(
+  what: Expression,
+  declaration: Declaration,
+  level: number,
+  refine?: (query: Conditions<any, any>) => unknown,
+): Expression {
+  const ownKey = sql.id(aliasOf(level), columnName(declaration.owner, declaration.ownKey))
+  const conditions = new Conditions<any, any>(declaration.related, level + 1)
+  refine?.(conditions)
+
+  const rows = matching(rowsOf(declaration, level + 1, { one: ownKey }), conditions)
+  return sql`(select ${what} from ${rows.from} ${whereAll(conditionsOf(rows))})`
+}
+
+/** What a callback gives back: only the model with what was loaded, because comparing two whole queries is slow. */
+export interface Loads<N> {
+  readonly [chosen]: N
+}
+
+/** The methods that load. `F` tells whether the query also has conditions, an order and a limit. */
+export interface Loading<M, R, F extends boolean> {
+  readonly [chosen]: M
+
+  with<const K extends readonly string[]>(
+    ...names: Names<K, RelationNames<M>>
+  ): Next<F, M & LoadedNames<M, K[number] & keyof M>, R>
+  with<K extends AlwaysNames<M>, N extends RelatedOf<M[K]>>(
+    name: One<K>,
+    refine: (query: Loader<RelatedOf<M[K]>, RelatedRow<M[K]>>) => Loads<N>,
+  ): Next<F, M & { [P in K]: LoadedAs<M[P], N> }, R>
+  with<K extends FilterableNames<M>, N extends RelatedOf<M[K]>>(
+    name: One<K>,
+    refine: (query: Query<RelatedOf<M[K]>, RelatedRow<M[K]>>) => Loads<N>,
+  ): Next<F, M & { [P in K]: LoadedAs<M[P], N> }, R>
+}
+
+type Next<F extends boolean, M, R> = F extends true ? Query<M, R> : Loader<M, R>
+
+/** What a callback gets that may load, and nothing else. */
+export interface Loader<M, R> extends Loading<M, R, false> {}
+
 export interface Page<M> {
   data: M[]
   currentPage: number
@@ -147,17 +202,50 @@ interface Selection {
   offset?: number
 }
 
+export let loadsOf: (query: Query<any, any>) => ReadonlyMap<string, Load>
+/** Whether the query can leave out a row that it could have found. */
+export let isNarrowed: (query: Query<any, any>) => boolean
+/** The related models of each key, with the conditions, the order and the limit of the query. */
+export let readFor: (
+  query: Query<any, any>,
+  declaration: Declaration,
+  keys: readonly unknown[],
+) => Promise<Map<unknown, Record<string, unknown>[]>>
+
+export interface Query<M, R> extends Loading<M, R, true> {}
 export class Query<M, R> extends Conditions<M, R> {
   readonly #model: ModelDefinition
+  readonly #declaration: Declaration | undefined
+  readonly #rows: Rows
   readonly #madeIn: Scope['transaction']
-  readonly #relations = new Set<string>()
+  readonly #loads = new Map<string, Load>()
   readonly #order: Expression[] = []
+  #startsDescending = false
   #isOrderedById = false
   #limit: number | undefined
 
-  constructor(model: ModelClass) {
+  static {
+    // Not a member of the class, because its types come from the interface.
+    Object.defineProperty(this.prototype, 'with', {
+      value(this: Query<any, any>, ...args: unknown[]) {
+        this.#with(args)
+        return this
+      },
+    })
+    loadsOf = (query) => query.#loads
+    isNarrowed = (query) => query.#limit !== undefined || expressionOf(query) !== undefined
+    readFor = (query, declaration, keys) => query.#readFor(declaration, keys)
+  }
+
+  /** With a declaration and its owner, the query reads only the related rows of this owner. */
+  constructor(model: ModelClass, declaration?: Declaration, owner?: Record<string, unknown>) {
     super(model)
     this.#model = model as ModelDefinition
+    this.#declaration = declaration
+    this.#rows =
+      declaration !== undefined && owner !== undefined
+        ? rowsOf(declaration, 0, { one: sql`${parameter(owner[declaration.ownKey])}` })
+        : { from: tableAt(this.#model, 0), where: [] }
     // A query changes itself, so one that is shared between requests would collect the conditions of all of them.
     this.#madeIn = currentScope(`${this.#model.name}.query()`).transaction
   }
@@ -167,19 +255,36 @@ export class Query<M, R> extends Conditions<M, R> {
     return query.#model.name
   }
 
-  with<const K extends readonly RelationNames<M>[]>(
-    ...names: K & Exact<K>
-  ): Query<M & { [P in K[number]]: Loaded<M[P]> }, R> {
-    for (const name of names as readonly string[]) {
-      Relation.linkOf(this.#model, name)
-      this.#relations.add(name)
+  #with(args: unknown[]): void {
+    const [first, refine] = args
+    if (typeof refine === 'function') {
+      this.#load(first as string, refine as (query: Query<any, any>) => unknown)
+      return
     }
-    return this as Query<any, R>
+    for (const name of args) this.#load(name as string)
+  }
+
+  #load(name: string, refine?: (query: Query<any, any>) => unknown): void {
+    const hasCallback = refine !== undefined
+    const load = this.#loads.get(name)
+    if (load !== undefined) {
+      if (!hasCallback && !load.hasCallback) return
+      throw new Error(`with('${name}') is called twice, and one of the calls has a callback.`)
+    }
+
+    const declaration = declarationOf(this.#model, name)
+    checkKeys(declaration)
+    const child = new Query<any, any>(declaration.related)
+    if (refine !== undefined && refine(child) !== child) {
+      throw new Error(`The callback of with('${name}') must return the query that it gets.`)
+    }
+    this.#loads.set(name, { child, hasCallback })
   }
 
   orderBy(column: keyof R, direction: 'asc' | 'desc' = 'asc'): this {
     const name = columnName(this.#model, column as string)
     if (!DIRECTIONS.includes(direction)) throw new Error(`orderBy does not know the direction "${direction}".`)
+    if (this.#order.length === 0) this.#startsDescending = direction === 'desc'
     this.#order.push(sql`${sql.id(name)} ${sql.raw(direction)}`)
     if (column === 'id') this.#isOrderedById = true
     return this
@@ -254,43 +359,98 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   async #read({ required, limit, offset = 0 }: Selection): Promise<M[]> {
-    // Postgres can give rows without an order, or with equal values, in another order each time.
-    const needsId = limit !== undefined && !this.#isOrderedById
-    const order = needsId ? [...this.#order, sql.id('id')] : this.#order
-    const rows = await this.#run(sql`
-      select ${columnList(this.#model)} ${this.#from(required)}
-      ${order.length === 0 ? sql`` : sql`order by ${sql.join(order)}`}
-      ${limitedTo(limit)} offset ${parameter(offset)}
-    `)
+    const rows = await this.#run(this.#select({ required, limit, offset }))
     const models = rows.map((row) => modelFrom(this.#model, row))
-    for (const name of this.#relations) await Relation.load(models, name)
+    await loadInto(models, this)
     return models as M[]
+  }
+
+  #select({ required, limit, offset }: Selection): Expression {
+    const rows = this.#matchingRows(required)
+    const columns = sql`${columnList(this.#model)}`
+    if (this.#declaration !== undefined && limit !== undefined) {
+      const part = sql`${parameter(limit)} offset ${parameter(offset)}`
+      return firstOf(rows, 0, columns, this.#uniqueOrder(), this.#startsDescending, part)
+    }
+
+    const isOrdered = limit !== undefined || this.#order.length > 0
+    const order = limit === undefined ? sql.join(this.#order) : this.#uniqueOrder()
+    return sql`
+      select ${columns} from ${rows.from} ${whereAll(conditionsOf(rows))}
+      ${isOrdered ? sql`order by ${order}` : sql``}
+      ${limitedTo(limit)} offset ${parameter(offset)}
+    `
+  }
+
+  /** Postgres can give rows without an order, or with equal values, in another order each time. */
+  #uniqueOrder(): Expression {
+    return sql.join(this.#isOrderedById ? this.#order : [...this.#order, sql.id('id')])
+  }
+
+  async #readFor(
+    declaration: Declaration,
+    keys: readonly unknown[],
+  ): Promise<Map<unknown, Record<string, unknown>[]>> {
+    checkKeys(declaration)
+    if (keys.length === 0) return new Map()
+
+    const isText = columnOf(declaration.owner, declaration.ownKey).kind === 'text'
+    const isPlain = this.#limit === undefined && !isText
+    const statement = isPlain
+      ? this.#selectByKeys(declaration, keys)
+      : this.#selectForEachKey(declaration, keys, isText)
+    const rowsByKey = Map.groupBy(await this.#run(statement), (row) => {
+      const value = readInteger(row[OWNER_KEY], OWNER_KEY)
+      return isPlain ? value : keys[value - 1]
+    })
+    return new Map([...rowsByKey].map(([key, rows]) => [key, rows.map((row) => modelFrom(this.#model, row))]))
+  }
+
+  /** The key of each row comes back as `owner.key`. */
+  #selectByKeys(declaration: Declaration, keys: readonly unknown[]): Expression {
+    const isWanted = (key: Expression) => sql`${key} = any(${parameter(keys)})`
+    const rows = matching(rowsOf(declaration, 0, { many: isWanted }), this)
+    return sql`
+      select ${keyColumn(declaration, 0)} as ${sql.id(OWNER_KEY)}, ${columnList(this.#model)}
+      from ${rows.from} ${whereAll(conditionsOf(rows))} order by ${this.#uniqueOrder()}
+    `
+  }
+
+  /**
+   * The position of the key in the list comes back as `owner.key`, and not the key itself: Postgres can find two texts
+   * equal that JavaScript does not, and can give a text back in another spelling.
+   */
+  #selectForEachKey(declaration: Declaration, keys: readonly unknown[], isText: boolean): Expression {
+    // A text column can also be a `uuid`, a `citext` or an enum, so the list takes its type from the column.
+    const noKeys = sql`array(select ${keyColumn(declaration, 0)} from ${tableAt(declaration.related, 0)} limit 0)`
+    const list = isText ? sql`${noKeys} || ${parameter(keys)}` : sql`${parameter(keys)}::bigint[]`
+    const rows = matching(rowsOf(declaration, 0, { one: sql`o.key` }), this)
+    const columns = sql`${columnList(this.#model)}`
+    const order = this.#uniqueOrder()
+    const rowsOfKey =
+      this.#limit === undefined
+        ? sql`(select ${columns} from ${rows.from} ${whereAll(conditionsOf(rows))})`
+        : firstOf(rows, 0, columns, order, this.#startsDescending, sql`${parameter(this.#limit)}`)
+    // Without the order outside too, Postgres does not promise that the rows keep it.
+    return sql`
+      select o.at as ${sql.id(OWNER_KEY)}, t0.* from unnest(${list}) with ordinality as o(key, at)
+      cross join lateral ${rowsOfKey} as t0 order by ${order}
+    `
   }
 
   /** One row for each match, up to the limit. */
   #matches(): Expression {
-    return sql`select 1 ${this.#from()} ${limitedTo(this.#limit)}`
+    const rows = this.#matchingRows()
+    return sql`select 1 from ${rows.from} ${whereAll(conditionsOf(rows))} ${limitedTo(this.#limit)}`
   }
 
-  #from(required?: Conditions<any, any>): Expression {
-    const own = required && expressionOf(required)
-    const others = expressionOf(this)
-    const all = [own, others && sql`(${others})`].filter((expression) => expression !== undefined)
-    const where = all.length === 0 ? sql`` : sql`where ${sql.join(all, sql` and `)}`
-    return sql`from ${sql.id(this.#model.table)} as ${sql.id(aliasOf(0))} ${where}`
+  #matchingRows(required?: Conditions<any, any>): Rows {
+    return matching(this.#rows, ...(required === undefined ? [this] : [required, this]))
   }
 
-  #run(statement: Statement) {
-    return currentDatabase().run(statement, this.#madeIn)
+  #run(statement: Expression) {
+    return currentDatabase().run(statement as Statement, this.#madeIn)
   }
-}
-
-/**
- * A relationship can lead to a table that the query already reads, so each level has a name of its own. The name of the
- * table is not in it: another table can have the longer name, and Postgres cuts a long one off without an error.
- */
-function aliasOf(level: number): string {
-  return `t${level}`
 }
 
 function limitedTo(limit: number | undefined): Expression {
