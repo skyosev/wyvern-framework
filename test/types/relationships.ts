@@ -1,12 +1,20 @@
 // Compiled and never run. An expected error that does not come is an error too, so the compiler checks both functions.
 import type { Json, Request } from '../../src/index.ts'
-import { Comment, Owner, Post, Role, roleUser, Tag, User } from './blog.ts'
+import { id, integer, json, model } from '../../src/index.ts'
+import { Comment, Image, Owner, Pair, Post, Role, roleUser, Tag, User, Video } from './blog.ts'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 type IsAny<T> = 0 extends 1 & T ? true : false
 
 function holds<_T extends true>(): void {}
 
+class JsonKind extends model('json_kinds', {
+  id: id(),
+  kind: json<'post' | 'video'>(),
+  parentId: integer(),
+}) {}
+
+declare const jsonKind: JsonKind
 declare const letters: Owner['letters']
 
 export async function valid(request: Request, post: Post, user: User, tag: Tag, role: Role, flag: boolean) {
@@ -228,6 +236,59 @@ export async function valid(request: Request, post: Post, user: User, tag: Tag, 
   )
   const sentDeep = {} as Json<typeof deepBoth>
   sentDeep.posts.map((found) => found.comments.map((comment) => [comment.user.name, found.user.name]))
+
+  // several kinds of parent
+  const comments = await Comment.query()
+    .with('commentable', { post: (posts) => posts.with('user'), video: (videos) => videos.with('channel') })
+    .with('user')
+    .get()
+  for (const each of comments) {
+    holds<Equal<typeof each.user.value.name, string>>()
+    if (each.commentableType === 'post') {
+      holds<Equal<NonNullable<typeof each.commentable.value>['user']['value']['name'], string>>()
+    } else {
+      holds<Equal<NonNullable<typeof each.commentable.value>['channel']['value']['name'], string>>()
+    }
+  }
+  const sentComments = {} as Json<typeof comments>
+  for (const each of sentComments) {
+    if (each.commentableType === 'post') holds<Equal<NonNullable<typeof each.commentable>['title'], string>>()
+    else holds<Equal<NonNullable<typeof each.commentable>['name'], string>>()
+  }
+  const plainParent = await Comment.query().with('user', 'commentable').firstOrFail()
+  plainParent.user.value.name
+  if (plainParent.commentableType === 'post') plainParent.commentable.value?.title
+  await Comment.query().whereHas('commentable', { post: (posts) => posts.where('title', 'like', '%Go%') }).get()
+  await Comment.query().whereDoesntHave('commentable').get()
+  await Comment.query().whereDoesntHave('commentable', { post: (posts) => posts.where('title', 'a') }).get()
+  const parent = await comments[0]!.commentable.get()
+  holds<Equal<typeof parent, Post | Video | null>>()
+  if (parent instanceof Post) parent.title
+
+  // a type column that can be null
+  const image = await Image.query().with('owner', { post: (posts) => posts.with('user') }).firstOrFail()
+  if (image.ownerType === null) holds<Equal<typeof image.owner.value, null>>()
+  else if (image.ownerType === 'post') image.owner.value?.user.value.name
+  else image.owner.value?.name
+  const sentImage = {} as Json<typeof image>
+  if (sentImage.ownerType === 'post') sentImage.owner?.user.name
+
+  // two of them narrow on their own
+  const pair = await Pair.query().with('a', 'b').firstOrFail()
+  if (pair.aType === 'post') pair.a.value?.title
+  if (pair.aType === 'video' && pair.bType === 'user') {
+    pair.a.value?.name
+    pair.b.value?.email
+  }
+  const sentPair = {} as Json<typeof pair>
+  if (sentPair.bType === 'post') sentPair.b?.title
+
+  // load several kinds of parent, and load into a model that has one
+  const plainComment = await Comment.query().firstOrFail()
+  const withParent = await plainComment.load((c) => c.with('commentable', { post: (posts) => posts.with('tags') }))
+  const more = await withParent.load((c) => c.with('user'))
+  more.user.value.name
+  if (more.commentableType === 'post') more.commentable.value?.tags.value
 }
 
 interface NotExact {
@@ -357,4 +418,35 @@ export async function invalid(post: Post, user: User, role: Role, names: NotExac
   user.belongsToMany(Role, roleUser, 'userId', 'userId')
   // @ts-expect-error a decimal compared with a text
   post.belongsTo(User, 'price', { relatedKey: 'email' })
+  const page = await Post.query().with('comments', (comments) => comments.with('user')).firstOrFail()
+  // @ts-expect-error not loaded in the nested query
+  page.comments.value[0]!.commentable.value
+  const comment = await Comment.query().with('commentable').firstOrFail()
+  // @ts-expect-error either a post or a video
+  comment.commentable.value?.title
+  // @ts-expect-error a kind that does not exist
+  Comment.query().with('commentable', { photo: (q) => q })
+  // @ts-expect-error a kind that does not exist beside one that does
+  Comment.query().with('commentable', { post: (q) => q, photo: () => Post.query() })
+  // @ts-expect-error a query of another kind
+  Comment.query().with('commentable', { post: () => Video.query() })
+  // @ts-expect-error a limit for the parents of all comments together
+  Comment.query().with('commentable', { post: (posts) => posts.limit(1) })
+  // @ts-expect-error a column of the other kind
+  Comment.query().whereHas('commentable', { video: (videos) => videos.where('title', 'a') })
+  // @ts-expect-error a kind that the type column does not have
+  comment.morphTo('commentableType', 'commentableId', { post: Post, video: Video, photo: Post })
+  // @ts-expect-error a text for the id of a parent
+  comment.morphTo('commentableType', 'body', { post: Post, video: Video })
+  // @ts-expect-error a type column without a fixed list of kinds
+  post.morphTo('title', 'votes', { post: Post })
+  // @ts-expect-error a JSON column as the type of a parent
+  jsonKind.morphTo('kind', 'parentId', { post: Post, video: Video })
+  const pair = await Pair.query().with('a', 'b').firstOrFail()
+  if (pair.aType === 'post') {
+    // @ts-expect-error one type column says nothing about the other
+    const other: 'post' = pair.bType
+    // @ts-expect-error one type column says nothing about the other
+    pair.b.value?.title
+  }
 }

@@ -5,13 +5,14 @@ import type { Column, Columns, Described, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
 import type { JoinRow, JoinTable, SentJoin } from './join-tables.ts'
-import { loadInto, sentWith } from './loading.ts'
+import { loadInto, sentWith, whileChanging } from './loading.ts'
+import { loadedMorphs, MorphTo } from './morph-to.ts'
 import { Query } from './query.ts'
 import type { Loader, Loads } from './query.ts'
 import { derive } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
 import { ManyToMany, Relation, Writable } from './relations.ts'
-import type { aggregates, CheckFixed, Exact, FixedIn, KeysLike, loaded } from './relations.ts'
+import type { aggregates, CheckFixed, Exact, FixedIn, KeysLike, Known, loaded } from './relations.ts'
 
 // Exist only as types. The row of a class is not reachable from its instance without them.
 declare const row: unique symbol
@@ -54,6 +55,16 @@ type Keys<C> = {
     C[K] extends Column<any, infer G extends Flags> ? G['key'] : never
 }
 type NumberKeys<C> = KeysLike<Keys<C>, 'number'>
+/** The text columns with a fixed list of values. */
+type KindColumns<C> = {
+  [K in keyof C]: C[K] extends Column<infer T, infer G extends Flags>
+    ? G['key'] extends 'text'
+      ? string extends T
+        ? never
+        : K
+      : never
+    : never
+}[keyof C]
 /** The values without the ones that a relationship sets. */
 type Missing<V, K> = Flat<Omit<V, K & PropertyKey>>
 
@@ -80,7 +91,7 @@ type JoinArgument<C, Known> = [StillRequired<C, Known>] extends [never]
 
 /** Only a class that `model` made matches it. */
 export type ModelClass = abstract new (...args: any[]) => { readonly [row]: any }
-type RowOf<Instance> = Instance extends { readonly [row]: infer R } ? R : never
+export type RowOf<Instance> = Instance extends { readonly [row]: infer R } ? R : never
 type KeysOf<Instance> = Instance extends { readonly [keys]: infer S } ? S : never
 /** The values that `create` of the model takes. */
 export type CreateOf<Instance> = Instance extends { readonly [creatable]: infer V } ? V : never
@@ -140,18 +151,28 @@ class Model<C extends Columns> {
     // The type refuses an `id` only in an object that is written in the call.
     if ((values as { id?: unknown }).id !== undefined) throw new Error(`${model.name}.id cannot be changed by update.`)
 
-    const { id } = this as unknown as { id: number }
-    const changes = [...storedValues(model, values, ['updatedAt'])]
-    const assignments = changes.map(([name, value]) => sql`${sql.id(name)} = ${parameter(value)}`)
-    // Without a change, the statement still finds out whether the row exists.
-    if (assignments.length === 0) assignments.push(sql`id = id`)
+    const present = this as unknown as Record<string, unknown>
+    const changes = Object.entries(values).filter(([name, value]) => value !== undefined && value !== present[name])
+    const changed = changes.map(([name]) => name)
+    for (const [name, { typeKey }] of loadedMorphs(this)) {
+      if (!changed.includes(typeKey)) continue
+      throw new Error(
+        `${model.name}.${typeKey} cannot change while ${name} is loaded. Read the model again without it.`,
+      )
+    }
 
-    const [updated] = await run(sql`
-      update ${sql.id(model.table)} set ${sql.join(assignments)}
-      where id = ${parameter(id)} returning ${columnList(model)}
-    `)
-    if (updated === undefined) throw new Error(`${model.name} ${id} cannot be updated, because its row is gone.`)
-    return Object.assign(this, readRow(model, updated))
+    await whileChanging(this, changed, async () => {
+      const stored = await updateRow(model, present.id, values)
+      for (const [, { typeKey, key }] of loadedMorphs(this)) {
+        if (stored[typeKey] === present[typeKey]) continue
+        // Another request has given the row another kind of parent. The model keeps both columns of the loaded one,
+        // because the new key belongs to another table.
+        delete stored[typeKey]
+        delete stored[key]
+      }
+      Object.assign(this, stored)
+    })
+    return this
   }
 
   /** Does nothing when the row is already gone. */
@@ -195,7 +216,9 @@ class Model<C extends Columns> {
     const model = modelOf(this)
     const { aggregates, join } = sentWith(this)
     const sent = Object.entries(this).flatMap(([name, value]): [string, unknown][] => {
-      if (value instanceof Relation) return [[name, (value as unknown as { value: unknown }).value]]
+      if (value instanceof Relation || value instanceof MorphTo) {
+        return [[name, (value as unknown as { value: unknown }).value]]
+      }
       if (name === 'join' && join !== undefined) {
         return join.length === 0 ? [] : [[name, Object.fromEntries(join.map((column) => [column, value[column]]))]]
       }
@@ -348,6 +371,20 @@ class Model<C extends Columns> {
       isRequired: false,
     })
   }
+
+  /** `typeKey` is the column with the name of the kind, and `key` the one with the `id` of the related model. */
+  morphTo<TK extends KindColumns<C> & string, Kinds extends { [K in Row<C>[TK] & string]: ModelClass }>(
+    typeKey: TK,
+    key: NumberKeys<C> & string,
+    kinds: Kinds & Known<Kinds, Row<C>[TK]>,
+  ): MorphTo<TK, Kinds, Extract<Row<C>[TK], null>> {
+    return new MorphTo(this, {
+      owner: modelOf(this),
+      typeKey,
+      key,
+      kinds: kinds as unknown as Record<string, ModelDefinition>,
+    })
+  }
 }
 
 export function isModel(value: object): boolean {
@@ -460,6 +497,21 @@ export function model<const C extends Columns & { id: Column<number, any> }>(
 
 function modelOf(instance: object): ModelDefinition {
   return instance.constructor as unknown as ModelDefinition
+}
+
+/** Gives the whole row as it is after the update. */
+async function updateRow(model: ModelDefinition, id: unknown, values: object): Promise<Record<string, unknown>> {
+  const changes = [...storedValues(model, values, ['updatedAt'])]
+  const assignments = changes.map(([name, value]) => sql`${sql.id(name)} = ${parameter(value)}`)
+  // Without a change, the statement still finds out whether the row exists.
+  if (assignments.length === 0) assignments.push(sql`id = id`)
+
+  const [updated] = await run(sql`
+    update ${sql.id(model.table)} set ${sql.join(assignments)}
+    where id = ${parameter(id)} returning ${columnList(model)}
+  `)
+  if (updated === undefined) throw new Error(`${model.name} ${id} cannot be updated, because its row is gone.`)
+  return readRow(model, updated)
 }
 
 /** The query only collects what to load. It never runs. */

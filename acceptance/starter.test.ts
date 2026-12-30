@@ -200,7 +200,7 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     symlinkSync(join(copy, 'node_modules'), join(caller, 'node_modules'))
     writeFileSync(
       join(caller, 'caller.ts'),
-      `import { people, postPage } from './declarations/app/types/published.js'
+      `import { people, postPage, talk } from './declarations/app/types/published.js'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 function holds<_T extends true>(): void {}
@@ -211,6 +211,11 @@ holds<Equal<typeof name, string>>()
 holds<Equal<typeof post.commentsCount, number>>()
 const role = (await people()).roles.value[0]!
 holds<Equal<typeof role.join.level, 'owner' | 'member'>>()
+const comment = (await talk())[0]!
+if (comment.commentableType === 'post') {
+  const author = comment.commentable.value?.user.value.name
+  holds<Equal<typeof author, string | undefined>>()
+}
 `,
     )
     const compilerArguments = [

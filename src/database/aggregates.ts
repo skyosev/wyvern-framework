@@ -5,7 +5,7 @@ import type { ModelDefinition } from './model.ts'
 import type { Conditions } from './query.ts'
 import { aliasOf, relatedExists, relatedValue, targetOf } from './related-rows.ts'
 import type { Expression } from './related-rows.ts'
-import { declarationOf } from './relations.ts'
+import { singleDeclarationOf } from './relations.ts'
 
 /** What a query computes for each of its models from the related rows. */
 export interface RelatedAggregate {
@@ -34,7 +34,7 @@ export function countOf(
   return {
     property,
     source: name,
-    expression: relatedValue(sql`count(*)`, declarationOf(model, name), 0, refine),
+    expression: relatedValue(sql`count(*)`, singleDeclarationOf(model, name, 'withCount'), 0, refine),
     hasCallback: refine !== undefined,
     read: (value) => readInteger(value, `${model.name}.${property}`),
   }
@@ -44,7 +44,7 @@ export function existenceOf(model: ModelDefinition, name: string): RelatedAggreg
   return {
     property: `${name}Exists`,
     source: name,
-    expression: relatedExists(declarationOf(model, name), 0),
+    expression: relatedExists(singleDeclarationOf(model, name, 'withExists'), 0),
     hasCallback: false,
     read: (value) => value,
   }
@@ -56,7 +56,7 @@ export function columnAggregateOf(
   aggregate: AggregateFunction,
   column: string,
 ): RelatedAggregate {
-  const declaration = declarationOf(model, name)
+  const declaration = singleDeclarationOf(model, name, `with${capitalized(aggregate)}`)
   const { model: target } = targetOf(declaration)
   checkColumn(target, aggregate, column)
 

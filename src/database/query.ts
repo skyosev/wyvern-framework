@@ -9,7 +9,8 @@ import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
 import { loadInto, setAggregate, setJoin } from './loading.ts'
 import type { Load } from './loading.ts'
-import type { ModelClass, ModelDefinition } from './model.ts'
+import type { ModelClass, ModelDefinition, RowOf } from './model.ts'
+import { checkChoice, checkMorph, parentExists } from './morph-to.ts'
 import {
   aliasOf,
   checkDirection,
@@ -30,16 +31,23 @@ import {
   whereAll,
 } from './related-rows.ts'
 import type { Declaration, Expression, Rows, Target } from './related-rows.ts'
-import { declarationOf } from './relations.ts'
+import { declarationOf, singleDeclarationOf } from './relations.ts'
 import type {
   Aggregate,
   AggregatesOf,
   AlwaysNames,
+  AnyNames,
   chosen,
   ExtremesOf,
   FilterableNames,
+  InstanceOf,
+  KindQueries,
+  Known,
   LoadedAs,
+  LoadedMorph,
   LoadedNames,
+  morph,
+  MorphNames,
   Names,
   One,
   RelatedOf,
@@ -55,6 +63,10 @@ const DEFAULT_PAGE_SIZE = 15
 const OWNER_KEY = 'owner.key'
 
 type RelatedConditions<X> = Conditions<RelatedOf<X>, RelatedRow<X>>
+/** The conditions for each kind of a relationship with several of them. */
+type KindConditions<X> = X extends { readonly [morph]: { kinds: infer Kinds } }
+  ? { [P in keyof Kinds]?: (query: Conditions<InstanceOf<Kinds[P]>, RowOf<InstanceOf<Kinds[P]>>>) => unknown }
+  : never
 
 /** Undefined when there are no conditions. Not a method, because its type would show Kysely to applications. */
 export let expressionOf: (conditions: Conditions<any, any>) => Expression | undefined
@@ -106,14 +118,28 @@ export class Conditions<M, R> {
     return this.#add('or', this.#expressionFor(condition))
   }
 
-  /** Finds the rows that have a related row, and with `refine` only a related row that matches it. */
-  whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
-    return this.#add('and', relatedExists(this.#declarationOf(name), this.#level, refine))
+  /**
+   * Finds the rows that have a related row, and with a condition only a related row that matches it. With `kinds`, only
+   * the kinds in it match.
+   */
+  whereHas<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
+  whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
+  whereHas(name: PropertyKey, condition?: any): this {
+    const { declaration, morph } = declarationOf(this.#target.model, name as string)
+    if (morph !== undefined) return this.#add('and', parentExists(morph, name as string, this.#level, condition))
+    return this.#add('and', relatedExists(declaration, this.#level, condition))
   }
 
   /** Finds exactly the rows that `whereHas` with the same arguments leaves out. */
-  whereDoesntHave<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
-    return this.#add('and', sql`not ${relatedExists(this.#declarationOf(name), this.#level, refine)}`)
+  whereDoesntHave<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
+  whereDoesntHave<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
+  whereDoesntHave(name: PropertyKey, condition?: any): this {
+    const { declaration, morph } = declarationOf(this.#target.model, name as string)
+    if (morph !== undefined) {
+      // The existence is null when the type column is. With `not`, neither filter would find such a row.
+      return this.#add('and', sql`${parentExists(morph, name as string, this.#level, condition)} is not true`)
+    }
+    return this.#add('and', sql`not ${relatedExists(declaration, this.#level, condition)}`)
   }
 
   /** Compares the number of related rows, and with `refine` only of those that match it. */
@@ -127,12 +153,9 @@ export class Conditions<M, R> {
       throw new Error(`whereCount does not know the operator "${operator}".`)
     }
     assertSize('whereCount', count, 0)
-    const found = relatedValue(sql`count(*)`, this.#declarationOf(name), this.#level, refine)
+    const declaration = singleDeclarationOf(this.#target.model, name as string, 'whereCount')
+    const found = relatedValue(sql`count(*)`, declaration, this.#level, refine)
     return this.#add('and', sql`${found} ${sql.raw(operator)} ${parameter(count)}`)
-  }
-
-  #declarationOf(name: PropertyKey): Declaration {
-    return declarationOf(this.#target.model, name as string)
   }
 
   #add(joinedWith: 'and' | 'or', expression: Expression | undefined): this {
@@ -195,8 +218,12 @@ export interface Loads<N> {
 export interface Loading<M, R, F extends boolean> {
   readonly [chosen]: M
 
+  with<K extends MorphNames<M>, const N extends KindQueries<M[K]>>(
+    name: One<K>,
+    kinds: N & Known<N, keyof KindQueries<M[K]>>,
+  ): Next<F, M & LoadedMorph<M, K, N>, R>
   with<const K extends readonly string[]>(
-    ...names: Names<K, RelationNames<M>>
+    ...names: Names<K, AnyNames<M>>
   ): Next<F, M & LoadedNames<M, K[number] & keyof M>, R>
   with<K extends AlwaysNames<M>, N extends RelatedOf<M[K]>>(
     name: One<K>,
@@ -337,15 +364,16 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   #with(args: unknown[]): void {
-    const [first, refine] = args
-    if (typeof refine === 'function') {
-      this.#load(first as string, refine as (query: Query<any, any>) => unknown)
+    const [first, second] = args
+    // One callback, or an object with one for each kind.
+    if (typeof second === 'function' || typeof second === 'object') {
+      this.#load(first as string, second)
       return
     }
     for (const name of args) this.#load(name as string)
   }
 
-  #load(name: string, refine?: (query: Query<any, any>) => unknown): void {
+  #load(name: string, refine?: any): void {
     const hasCallback = refine !== undefined
     const load = this.#loads.get(name)
     if (load !== undefined) {
@@ -353,13 +381,20 @@ export class Query<M, R> extends Conditions<M, R> {
       throw new Error(`with('${name}') is called twice, and one of the calls has a callback.`)
     }
 
-    const declaration = declarationOf(this.#model, name)
-    checkDeclaration(declaration)
-    const child = new Query<any, any>(declaration)
-    if (refine !== undefined && refine(child) !== child) {
-      throw new Error(`The callback of with('${name}') must return the query that it gets.`)
+    const { declaration, morph } = declarationOf(this.#model, name)
+    if (morph === undefined) {
+      checkDeclaration(declaration)
+      this.#loads.set(name, { child: childFor(name, declaration, refine), hasCallback })
+      return
     }
-    this.#loads.set(name, { child, hasCallback })
+
+    checkMorph(morph)
+    if (hasCallback) checkChoice(morph, name, refine)
+    const kinds = Object.keys(morph.kinds).map((kind) => [
+      kind,
+      childFor(name, morph.declarationOf(kind), refine?.[kind]),
+    ])
+    this.#loads.set(name, { kinds: Object.fromEntries(kinds), hasCallback })
   }
 
   #addAggregate(added: RelatedAggregate): void {
@@ -587,6 +622,19 @@ export class Query<M, R> extends Conditions<M, R> {
   #run(statement: Expression) {
     return currentDatabase().run(statement as Statement, this.#madeIn)
   }
+}
+
+/** A query that only says what to load below the relationship `name`. */
+function childFor(
+  name: string,
+  declaration: Declaration,
+  refine?: (query: Query<any, any>) => unknown,
+): Query<any, any> {
+  const child = new Query<any, any>(declaration)
+  if (refine !== undefined && refine(child) !== child) {
+    throw new Error(`The callback of with('${name}') must return the query that it gets.`)
+  }
+  return child
 }
 
 function limitedTo(limit: number | undefined): Expression {

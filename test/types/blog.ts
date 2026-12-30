@@ -156,6 +156,10 @@ export class Comment extends model('comments', {
   get user() {
     return this.belongsTo(User, 'userId')
   }
+
+  get commentable() {
+    return this.morphTo('commentableType', 'commentableId', { post: Post, video: Video })
+  }
 }
 
 export class Tag extends model('tags', {
@@ -176,6 +180,17 @@ export class Letter extends model('letters', {
   }
 }
 
+export class Image extends model('images', {
+  id: id(),
+  url: string(),
+  ownerType: string<'post' | 'user'>().nullable(),
+  ownerId: integer().nullable(),
+}) {
+  get owner() {
+    return this.morphTo('ownerType', 'ownerId', { post: Post, user: User })
+  }
+}
+
 export class Pair extends model('pairs', {
   id: id(),
   aType: string<'post' | 'video'>(),
@@ -183,7 +198,15 @@ export class Pair extends model('pairs', {
   bType: string<'post' | 'user'>(),
   bId: integer(),
   meta: json<{ x: number }>(),
-}) {}
+}) {
+  get a() {
+    return this.morphTo('aType', 'aId', { post: Post, video: Video })
+  }
+
+  get b() {
+    return this.morphTo('bType', 'bId', { post: Post, user: User })
+  }
+}
 
 export class Owner extends model('owners', {
   id: id(),

@@ -36,6 +36,12 @@ export async function createBlogTables(): Promise<void> {
     table.bigint('commentable_id')
     table.timestamp('created_at')
   })
+  await schema.create('images', (table) => {
+    table.id()
+    table.string('url')
+    table.string('owner_type').nullable()
+    table.bigint('owner_id').nullable()
+  })
   await schema.create('letters', (table) => {
     table.id()
     // The model promises a text. A test needs a letter without an author.

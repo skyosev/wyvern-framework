@@ -1,4 +1,6 @@
 import { isHidden, readValue } from './columns.ts'
+import { morphPartsOf } from './morph-to.ts'
+import type { MorphTo } from './morph-to.ts'
 import { aggregatesOf, isNarrowed, loadsOf, Query, readAggregates, readFor } from './query.ts'
 import { joinColumnName, joinRowNames } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
@@ -7,11 +9,11 @@ import type { Relation } from './relations.ts'
 
 type StoredModel = Record<string, unknown>
 
-/** What one name in `with` asks for. */
-export interface Load {
-  readonly child: Query<any, any>
-  readonly hasCallback: boolean
-}
+/** What one name in `with` asks for: one query, or one for each kind of related model. */
+export type Load = { readonly hasCallback: boolean } & (
+  | { readonly child: Query<any, any> }
+  | { readonly kinds: Readonly<Record<string, Query<any, any>>> }
+)
 
 /** One result, held back until every query has succeeded. */
 interface Assignment {
@@ -26,6 +28,8 @@ interface Plan {
   readonly values: Planned<unknown>
   /** The sources of the aggregates. */
   readonly sources: Planned<string>
+  /** What the type columns held before the first query, for relationships with several kinds. */
+  readonly types: Planned<unknown>
 }
 
 /** By model and name. A model can appear twice in one call: as a category, and as the child of another one. */
@@ -70,9 +74,31 @@ function keptFor(model: object): Sent {
   return known
 }
 
+/** For each model, the names of the columns that each running `update` changes. */
+const changing = new WeakMap<object, Set<readonly string[]>>()
+
+/** Knows which columns an `update` of the model changes at this moment. `run` also puts the values into the model. */
+export async function whileChanging<T>(
+  model: object,
+  names: readonly string[],
+  run: () => Promise<T>,
+): Promise<T> {
+  const updates = changing.get(model) ?? new Set()
+  changing.set(model, updates.add(names))
+  try {
+    return await run()
+  } finally {
+    updates.delete(names)
+  }
+}
+
+function isChanging(model: object, name: string): boolean {
+  return [...(changing.get(model) ?? [])].some((names) => names.includes(name))
+}
+
 /**
- * Runs one query for each relationship, for all models together, and one for all aggregates of a level. The loaded
- * relationship then hides the getter.
+ * Runs one query for each relationship, or one for each kind that appears if it has several, for all models together,
+ * and one for all aggregates of a level. The loaded relationship then hides the getter.
  * `all` throws for a relationship that is loaded. It computes every aggregate again, also one that is there.
  * `missing` skips what is there. Below the first level, it is always `missing`.
  */
@@ -84,7 +110,7 @@ export async function loadInto(
   const owners = [...new Set(models)] as StoredModel[]
   if (mode === 'all') refuseLoaded(owners, query)
 
-  const plan: Plan = { assignments: [], values: new Map(), sources: new Map() }
+  const plan: Plan = { assignments: [], values: new Map(), sources: new Map(), types: new Map() }
   await planLoads(owners, query, mode, plan)
   // Without an `await` from here on, no other call can load in between.
   for (const { check } of plan.assignments) check()
@@ -109,20 +135,84 @@ async function planLoads(
   plan: Plan,
 ): Promise<void> {
   await planAggregates(owners, query, mode, plan)
-  for (const [name, { child }] of loadsOf(query)) {
+  for (const [name, load] of loadsOf(query)) {
     // With `all`, a model that has the relationship by now got it from another call, which `check` refuses.
     const missing = mode === 'all' ? owners : owners.filter((owner) => valueOf(owner, name, plan) === undefined)
-    const [first] = missing
-    if (first !== undefined) {
-      const { declaration } = partsOf(first[name] as Relation<any, any, any>)
-      const values = await valuesFor(missing, declaration, child)
-      for (const [index, owner] of missing.entries()) planValue(owner, name, values[index], plan)
+    if ('child' in load) {
+      await planRelated(missing, name, load.child, plan)
+      await planLoads(relatedOf(owners, name, plan), load.child, 'missing', plan)
+      continue
     }
 
-    // The models that were loaded before and the ones just read share the queries of the next level.
-    const related = new Set(owners.flatMap((owner) => valueOf(owner, name, plan)).filter((value) => value !== null))
-    await planLoads([...related] as StoredModel[], child, 'missing', plan)
+    await planParents(missing, name, load.kinds, plan)
+    const ownersByType = Map.groupBy(owners, (owner) => typeOf(owner, name, plan))
+    for (const [kind, child] of Object.entries(load.kinds)) {
+      await planLoads(relatedOf(ownersByType.get(kind) ?? [], name, plan), child, 'missing', plan)
+    }
   }
+}
+
+async function planRelated(
+  owners: readonly StoredModel[],
+  name: string,
+  child: Query<any, any>,
+  plan: Plan,
+): Promise<void> {
+  const [first] = owners
+  if (first === undefined) return
+
+  const { declaration } = partsOf(first[name] as Relation<any, any, any>)
+  const values = await valuesFor(owners, declaration, child)
+  for (const [index, owner] of owners.entries()) planValue(owner, name, values[index], plan)
+}
+
+/** Reads each kind as a relationship of its own. */
+async function planParents(
+  owners: readonly StoredModel[],
+  name: string,
+  children: Readonly<Record<string, Query<any, any>>>,
+  plan: Plan,
+): Promise<void> {
+  const [first] = owners
+  if (first === undefined) return
+
+  const { morph } = morphPartsOf(first[name] as MorphTo<any, any>)
+  // For all owners before the first query, because an update can change a type while the query of another kind runs.
+  const ownersByKind = Map.groupBy(owners, (owner) => morph.kindOf(owner))
+  for (const owner of owners) noteType(owner, name, morph.typeKey, plan)
+
+  for (const [kind, ownersOfKind] of ownersByKind) {
+    const values =
+      kind === null
+        ? ownersOfKind.map(() => null)
+        : await valuesFor(ownersOfKind, morph.declarationOf(kind), children[kind]!)
+    for (const [index, owner] of ownersOfKind.entries()) planValue(owner, name, values[index], plan)
+  }
+}
+
+/** The call fails when the type changes before it ends, because the loaded model must fit the type column. */
+function noteType(owner: StoredModel, name: string, typeKey: string, plan: Plan): void {
+  const type = owner[typeKey]
+  notePlanned(plan.types, owner, name, type)
+  plan.assignments.push({
+    check() {
+      if (owner[typeKey] === type && !isChanging(owner, typeKey)) return
+      throw new Error(`${owner.constructor.name}.${name} cannot be loaded while ${typeKey} changes.`)
+    },
+    apply() {},
+  })
+}
+
+/** The type that fits the loaded or planned value. The key does not count, because an update can empty it later. */
+function typeOf(owner: StoredModel, name: string, plan: Plan): unknown {
+  const { typeKey } = morphPartsOf(owner[name] as MorphTo<any, any>).morph
+  return plan.types.get(owner)?.get(name) ?? owner[typeKey]
+}
+
+/** The models that were loaded before and the ones just read, which share the queries of the next level. */
+function relatedOf(owners: readonly StoredModel[], name: string, plan: Plan): StoredModel[] {
+  const related = owners.flatMap((owner) => valueOf(owner, name, plan)).filter((value) => value !== null)
+  return [...new Set(related)] as StoredModel[]
 }
 
 async function planAggregates(

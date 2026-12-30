@@ -269,6 +269,41 @@ await post.tags.sync([1, 2]) // ids are enough when the join table has no other 
 
 `sync` and `toggle` for one owner run one after another. `attach`, `attachMissing`, your own SQL and calls from the other side do not wait for them, so a role that is attached during a `sync` can stay. Calls that do not wait, such as two from both sides at once, can end with a deadlock error for one of them, which then changes nothing. The order of `sync` and `toggle` needs the isolation level Read Committed, which is the default.
 
+### Several kinds of parent
+
+A comment can belong to a post or to a video. One column holds the kind, and one the id:
+
+```ts
+class Comment extends model('comments', {
+  id: id(),
+  commentableType: string<'post' | 'video'>(),
+  commentableId: integer(),
+  body: string(),
+}) {
+  get commentable() {
+    return this.morphTo('commentableType', 'commentableId', { post: Post, video: Video })
+  }
+}
+
+// Post
+get comments() { return this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } }) }
+```
+
+```ts
+const comments = await Comment.query().with('commentable', { post: (posts) => posts.with('user') }).get()
+for (const comment of comments) {
+  if (comment.commentableType === 'post') comment.commentable.value?.user.value.name
+}
+
+await Comment.query().whereHas('commentable', { post: (posts) => posts.where('title', 'Hello') }).get()
+```
+
+- The value is `null` when the parent is gone.
+- While `commentable` is loaded, `update` cannot change `commentableType`. Read the comment again without it.
+- `whereDoesntHave` finds everything that `whereHas` leaves out. With `{ post: ... }`, these are also the comments on videos.
+- Give the two columns an index: `table.index(['commentable_type', 'commentable_id'])`.
+- For tags that posts and videos share, use `belongsToMany` with `where: { taggableType: 'post' }`. The unique index then covers the tag, the type and the id.
+
 ## Commands
 
 | Command | What it does |

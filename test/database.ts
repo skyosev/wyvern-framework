@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { after } from 'node:test'
 import type { TestContext } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
 import pg from 'pg'
 import type { App } from '../src/app.ts'
 import type { CreateOf } from '../src/database/model.ts'
@@ -114,6 +115,19 @@ export async function runningSleeps(client: pg.Client): Promise<number> {
     where datname = current_database() and state = 'active' and pid <> pg_backend_pid() and query like '%pg_sleep%'
   `)
   return rows[0].count
+}
+
+/** Returns when `count` connections run a statement that matches, and wait for a lock. */
+export async function untilWaiting(client: pg.Client, statement: RegExp, count = 1): Promise<void> {
+  while (true) {
+    // Inside a transaction, Postgres otherwise shows the activity of the first look again.
+    await client.query('select pg_stat_clear_snapshot()')
+    const { rows } = await client.query(`
+      select query from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+    `)
+    if (rows.filter(({ query }) => statement.test(query)).length >= count) return
+    await wait(5)
+  }
 }
 
 /** The list grows with each statement that any connection of this process sends. */

@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import { setTimeout as wait } from 'node:timers/promises'
-import type pg from 'pg'
 import { isUniqueViolation } from '../src/index.ts'
 import { addUser, createBlogTables } from './blog.ts'
-import { databaseApp, inCommand, ownDatabase } from './database.ts'
+import { databaseApp, inCommand, ownDatabase, untilWaiting } from './database.ts'
 import { errorOf } from './helpers.ts'
 import { Role, User } from './types/blog.ts'
 
@@ -30,19 +28,6 @@ beforeEach(async () => {
 async function linksOfUser(): Promise<string[]> {
   const { rows } = await client.query('select role_id, level from role_user order by role_id')
   return rows.map(({ role_id, level }) => `${role_id} ${level}`)
-}
-
-/** Returns when `count` connections run a statement that matches, and wait for a lock. */
-async function untilWaiting(client: pg.Client, statement: RegExp, count = 1): Promise<void> {
-  while (true) {
-    // Inside a transaction, Postgres otherwise shows the activity of the first look again.
-    await client.query('select pg_stat_clear_snapshot()')
-    const { rows } = await client.query(`
-      select query from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
-    `)
-    if (rows.filter(({ query }) => statement.test(query)).length >= count) return
-    await wait(5)
-  }
 }
 
 /** Links role 3 as `member` on the other connection, and commits when `write` waits for the unique index. */
