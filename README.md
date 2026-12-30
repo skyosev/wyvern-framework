@@ -133,7 +133,7 @@ For an application with folders, relationships, factories and tests, copy the [s
 
 ## Relationships
 
-A relationship is a getter. `with` loads it, `.value` reads it, and `.get()` always runs a query.
+A relationship is a getter. `with` loads it, `.value` reads it, and `.get()` always runs a query. The examples below use these models:
 
 ```ts
 class User extends model('users', { id: id(), name: string(), email: string() }) {
@@ -142,7 +142,36 @@ class User extends model('users', { id: id(), name: string(), email: string() })
   get latestPost() { return this.posts.one((posts) => posts.latest('publishedAt')) }
   get postComments() { return this.posts.through((post) => post.comments) }
 }
+
+class Post extends model('posts', {
+  id: id(),
+  userId: integer(),
+  title: string(),
+  body: string(),
+  votes: integer().default(),
+  publishedAt: timestamp().nullable(),
+}) {
+  get user() { return this.belongsTo(User, 'userId') }
+  get comments() { return this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } }) }
+}
+
+class Video extends model('videos', { id: id(), name: string() }) {}
+
+class Comment extends model('comments', {
+  id: id(),
+  userId: integer(),
+  body: string(),
+  approved: boolean().default(),
+  commentableType: string<'post' | 'video'>(),
+  commentableId: integer(),
+  createdAt: timestamp().default(),
+}) {
+  get user() { return this.belongsTo(User, 'userId') }
+  get commentable() { return this.morphTo('commentableType', 'commentableId', { post: Post, video: Video }) }
+}
 ```
+
+Models have methods, so a column cannot be called `constructor`, `update`, `delete`, `load`, `loadMissing`, `only`, `toJSON`, `belongsTo`, `hasOne`, `hasMany`, `belongsToMany` or `morphTo`.
 
 A getter must be the same for every row. `with`, `load`, `through`, the filters and the counts read it once for all rows, without a row, so a getter that reads a column of its row, such as `this.id`, throws there. On one model, its `get()` and `query()` still work. Put a condition that depends on the row into `query()`, such as `post.comments.query().where('id', '!=', post.id)`. Put a value that is the same for all rows into the callback of `with`.
 
@@ -161,10 +190,10 @@ post.comments.value[0]?.user.value.name
 - A callback must return the query that it gets. This query only says what to load, so it cannot run by itself: `comments.get()` in the callback fails.
 - When the key of a `belongsTo` cannot be `null`, its callback only loads: a condition could leave out a user that the type promises. Use `filtered` there.
 
-`load` loads into models that you already have. `loadMissing` skips what is loaded, at each level:
+`load` loads into models that you already have, and throws for a relationship that is loaded. `loadMissing` skips what is loaded, at each level:
 
 ```ts
-const full = await post.load((post) => post.with('user'))
+const author = await post.user.value.load((user) => user.with('latestPost'))
 const all = await Post.loadMissing(posts, (post) => post.with('comments', (comments) => comments.with('user')))
 ```
 
@@ -179,12 +208,15 @@ await user.posts.create({ title: 'Hello', body: 'My first post.' }) // sets user
 ### Keys and fixed values
 
 ```ts
-this.hasMany(Letter, 'authorEmail', { ownKey: 'email' })
-this.belongsTo(User, 'authorEmail', { relatedKey: 'email' })
-this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } })
+class Letter extends model('letters', { id: id(), authorEmail: string() }) {
+  get author() { return this.belongsTo(User, 'authorEmail', { relatedKey: 'email' }) }
+}
+
+// User
+get letters() { return this.hasMany(Letter, 'authorEmail', { ownKey: 'email' }) }
 ```
 
-- `where` reads only rows with these values, and `create` writes them.
+- `where`, as in `comments` of `Post`, reads only rows with these values, and `create` writes them.
 - The column in `relatedKey` of a `belongsTo` must be unique. Wyvern does not check this.
 - Give the two columns of a relationship the same type in the database. With `text` on one side and `uuid` on the other, `with` works, but `whereHas` and the counts fail.
 
@@ -193,6 +225,7 @@ this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } })
 - `filtered` takes conditions, `one` takes an order, and `through` takes the next relationship. Each works on the rows that the one before it gives. They only read.
 - `one` never picks a row with `null` in a column of its order. A user with only drafts has no `latestPost`.
 - A filter such as `whereHas('latestPost', ...)` needs an index on the foreign key, and is fastest with one on the key and the order, here `(user_id, published_at)`: 7 ms in place of 0.14 s for 500,000 posts. The same index helps `with` when it has a `limit`, and `user.posts.query()` with `limit`, `first` or `paginate`.
+- When several rows match a `hasOne`, it is the one with the lowest `id`. This also holds in filters: a condition in `whereHas` looks only at that row.
 - A `hasOne` needs an index on its foreign key too. `.references(...)` in a migration creates none, so add `.index()`.
 
 ### Count and filter
@@ -235,12 +268,18 @@ export const roleUser = joinTable('role_user', {
   level: string<'owner' | 'member'>(),
   createdAt: timestamp().default(),
 })
+export const postTag = joinTable('post_tag', { postId: integer(), tagId: integer() })
+
+class Role extends model('roles', { id: id(), name: string() }) {
+  get users() { return this.belongsToMany(User, roleUser, 'roleId', 'userId') }
+}
+class Tag extends model('tags', { id: id(), name: string() }) {}
 
 // User
 get roles() { return this.belongsToMany(Role, roleUser, 'userId', 'roleId') }
 get ownedRoles() { return this.belongsToMany(Role, roleUser, 'userId', 'roleId', { where: { level: 'owner' } }) }
-// Role
-get users() { return this.belongsToMany(User, roleUser, 'roleId', 'userId') }
+// Post
+get tags() { return this.belongsToMany(Tag, postTag, 'postId', 'tagId') }
 ```
 
 A loaded role has its join row in `role.join`, such as `role.join.level`. In a query, its columns start with `join.`:
@@ -273,23 +312,7 @@ await post.tags.sync([1, 2]) // ids are enough when the join table has no other 
 
 ### Several kinds of parent
 
-A comment can belong to a post or to a video. One column holds the kind, and one the id:
-
-```ts
-class Comment extends model('comments', {
-  id: id(),
-  commentableType: string<'post' | 'video'>(),
-  commentableId: integer(),
-  body: string(),
-}) {
-  get commentable() {
-    return this.morphTo('commentableType', 'commentableId', { post: Post, video: Video })
-  }
-}
-
-// Post
-get comments() { return this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } }) }
-```
+A comment can belong to a post or to a video. One column holds the kind, and one the id. `morphTo` in `commentable` takes both, and the model of each kind. In the other direction, `comments` of `Post` gives the kind in `where`.
 
 ```ts
 const comments = await Comment.query().with('commentable', { post: (posts) => posts.with('user') }).get()
