@@ -407,6 +407,34 @@ test('ends the permission of a request with its test', async () => {
   assert.equal(await countPosts(name), 1)
 })
 
+test('keeps the real database open for a suite when another suite ends', async () => {
+  const { folder } = await realProject(`
+    import { after, describe } from 'node:test'
+    import { db } from ${FRAMEWORK}
+    import { createTest } from ${TESTING}
+    import { app as second } from '../second.ts'
+
+    const shortSuite = Promise.withResolvers()
+    describe('at the same time', { concurrency: true }, () => {
+      describe('short', () => {
+        createTest(second, { usesRealDatabase: true })('reads', () => db.sql\`select 1\`)
+        // Runs after the hook of \`createTest\`.
+        after(() => shortSuite.resolve())
+      })
+      describe('long', () => {
+        createTest(second, { usesRealDatabase: true })('reads', async () => {
+          await shortSuite.promise
+          await db.sql\`select 1\`
+        })
+      })
+    })
+  `)
+
+  const { status, output } = await runTests(folder, ['tests/a.test.ts'])
+
+  assert.equal(status, 0, output)
+})
+
 test('stops the queries of a test of the real database at its limit', async () => {
   const { client, name, folder } = await realProject(`
     import { db } from ${FRAMEWORK}

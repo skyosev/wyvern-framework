@@ -223,23 +223,12 @@ export function databaseOf(app: App): Database {
         'A test that needs the real database uses createTest(app, { usesRealDatabase: true }).',
     )
   }
-  return realDatabaseOf(app)
-}
-
-export function realDatabaseOf(app: App): Database {
   let database = databases.get(app)
   if (database === undefined) {
     database = openDatabase(connectionOptions(app), app.system.log)
     databases.set(app, database)
   }
   return database
-}
-
-export async function closeRealDatabase(app: App): Promise<void> {
-  const database = databases.get(app)
-  // A pool refuses a second `end`, and more than one hook can close the database of an application.
-  databases.delete(app)
-  await database?.close()
 }
 
 export function currentDatabase(): Database {
