@@ -83,7 +83,7 @@ export function createApp(
     async handle(raw, connection = {}) {
       const deadline: Deadline = { controller: new AbortController(), timer: undefined, isAnswered: false }
       const scope = openScope({ app, signal: deadline.controller.signal })
-      const request = new Request(raw, scope.signal as AbortSignal)
+      const request = new Request(raw, scope.signal)
       scope.request = request
       const globalMiddleware = [trustProxiesOf(connection), addSecurityHeaders, checkTrustedHost]
       const answer = pipeline(app, globalMiddleware, (current) => dispatch(current, deadline))

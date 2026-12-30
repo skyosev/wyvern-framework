@@ -17,7 +17,6 @@ export interface Migration {
   transaction?: boolean
 }
 
-/** Runs the migrations of the application that the database has no record of, in the order of the list. */
 export async function runMigrations(
   app: App,
   options: ConnectionOptions,

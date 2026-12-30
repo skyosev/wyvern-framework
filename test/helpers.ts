@@ -88,7 +88,7 @@ export async function runNode(folder: string, args: string[], env: Record<string
   const child = spawn(process.execPath, args, {
     cwd: folder,
     env: { PATH: process.env.PATH, ...env },
-    timeout: 20_000,
+    timeout: 10_000,
     killSignal: 'SIGKILL',
   })
   const [stdout, stderr, [status]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, 'close')])

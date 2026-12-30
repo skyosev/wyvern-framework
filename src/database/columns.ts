@@ -91,12 +91,6 @@ function notSafe(value: unknown, name: string): RangeError {
   return new RangeError(`${name} cannot be ${value}, because that is not a safe integer.`)
 }
 
-/** Gives the whole number that a URL holds, when a `number` can hold it too. */
-export function parseWholeNumber(text: string): number | undefined {
-  const number = Number(text)
-  return /^\d+$/.test(text) && Number.isSafeInteger(number) ? number : undefined
-}
-
 function columnOf(model: ModelDefinition, name: string) {
   const column = Object.hasOwn(model.columns, name) ? model.columns[name] : undefined
   if (column === undefined) throw new Error(`${model.name} has no column "${name}".`)
