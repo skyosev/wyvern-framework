@@ -11,6 +11,34 @@ export class User extends model('users', {
     return this.hasMany(Post, 'userId')
   }
 
+  get publishedPosts() {
+    return this.posts.filtered((posts) => posts.where('publishedAt', '!=', null))
+  }
+
+  get latestPost() {
+    return this.posts.one((posts) => posts.latest('publishedAt'))
+  }
+
+  get latestPublishedPost() {
+    return this.publishedPosts.one((posts) => posts.latest('publishedAt'))
+  }
+
+  get postComments() {
+    return this.posts.through((post) => post.comments)
+  }
+
+  get commentsOnLatest() {
+    return this.latestPost.through((post) => post.comments)
+  }
+
+  get latestComments() {
+    return this.posts.through((post) => post.latestComment)
+  }
+
+  get latestComment() {
+    return this.posts.through((post) => post.comments).one((comments) => comments.latest('id'))
+  }
+
   get letters() {
     return this.hasMany(Letter, 'authorEmail', { ownKey: 'email' })
   }
@@ -31,12 +59,24 @@ export class Post extends model('posts', {
     return this.belongsTo(User, 'userId')
   }
 
+  get taylor() {
+    return this.user.filtered((user) => user.where('name', 'Taylor'))
+  }
+
   get editor() {
     return this.belongsTo(User, 'editorId')
   }
 
   get comments() {
     return this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } })
+  }
+
+  get latestComment() {
+    return this.comments.one((comments) => comments.latest())
+  }
+
+  get postsOfAuthor() {
+    return this.user.through((user) => user.posts)
   }
 }
 

@@ -1,4 +1,5 @@
 import { isNarrowed, loadsOf, Query, readFor } from './query.ts'
+import { targetOf } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
 import { partsOf } from './relations.ts'
 import type { Relation } from './relations.ts'
@@ -32,7 +33,7 @@ export async function loadInto(models: readonly object[], query: Query<any, any>
 }
 
 export async function readOne(owner: StoredModel, declaration: Declaration): Promise<unknown> {
-  const [value] = await valuesFor([owner], declaration, new Query(declaration.related))
+  const [value] = await valuesFor([owner], declaration, new Query(targetOf(declaration)))
   return value
 }
 
@@ -50,7 +51,6 @@ async function valuesFor(
     const rows = rowsByKey.get(key) ?? []
     if (declaration.isList) return rows
 
-    // ponytail: a hasOne reads every matching row to keep the first one. Pick it in the query when there are many.
     const [row = null] = rows
     if (row === null && key !== null && declaration.isRequired && !isNarrowed(child)) {
       const { owner: model, ownKey, related, relatedKey } = declaration

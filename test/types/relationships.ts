@@ -1,11 +1,13 @@
 // Compiled and never run. An expected error that does not come is an error too, so the compiler checks both functions.
 import type { Json, Request } from '../../src/index.ts'
-import { Comment, Post, User } from './blog.ts'
+import { Comment, Owner, Post, User } from './blog.ts'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 type IsAny<T> = 0 extends 1 & T ? true : false
 
 function holds<_T extends true>(): void {}
+
+declare const letters: Owner['letters']
 
 export async function valid(request: Request, post: Post, user: User, flag: boolean) {
   // nested, filtered, ordered, limited
@@ -33,14 +35,34 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
     .findOrFail(1)
   example.comments.value[0]?.user.value.name
 
+  // derived
+  holds<Equal<Awaited<ReturnType<typeof user.latestPost.get>>, Post | null>>()
+  holds<Equal<Awaited<ReturnType<typeof user.postComments.get>>, Comment[]>>()
+  holds<Equal<Awaited<ReturnType<typeof user.latestComment.get>>, Comment | null>>()
+  await User.query().with('latestPublishedPost', 'postComments').get()
+
   // a condition can leave a single model out
   const filtered = await Post.query()
+    .with('taylor')
     .with('editor', (editor) => editor.where('name', 'a').with('posts'))
     .with('user', (author) => author.with('posts'))
     .firstOrFail()
+  holds<Equal<null extends typeof filtered.taylor.value ? true : false, true>>()
   holds<Equal<null extends typeof filtered.editor.value ? true : false, true>>()
   filtered.editor.value?.posts.value
   filtered.user.value.posts.value
+  holds<Equal<Awaited<ReturnType<typeof post.taylor.get>>, User | null>>()
+
+  // a condition on the table between, also with a value from the call
+  await user.posts
+    .filtered((posts) => posts.where('title', 'like', '%Go%'))
+    .through((found) => found.comments)
+    .query()
+    .latest()
+    .paginate()
+
+  // a second step that picks a row for each row of the first step
+  holds<Equal<Awaited<ReturnType<typeof user.latestComments.get>>, Comment[]>>()
 
   // a query that starts from a relationship
   await user.posts.query().where('publishedAt', null).latest().paginate()
@@ -105,6 +127,18 @@ export async function invalid(post: Post, user: User, names: NotExact, flag: boo
   post.comments.create({ body: 'a', userId: 1, commentableId: 1 })
   // @ts-expect-error a required field
   post.comments.create({ body: 'a' })
+  // @ts-expect-error a derived relationship only reads
+  user.publishedPosts.create({ title: 'a', body: 'b' })
+  // @ts-expect-error filtered takes only conditions
+  user.posts.filtered((posts) => posts.latest())
+  // @ts-expect-error an unknown relationship in through
+  user.posts.through((found) => found.nope)
+  // @ts-expect-error a column is not a relationship
+  user.posts.through((found) => found.title)
+  // @ts-expect-error one takes only an order
+  user.posts.one((posts) => posts.where('votes', 1))
+  // @ts-expect-error latest without a column needs createdAt
+  letters.one((found) => found.latest())
   // @ts-expect-error a condition would leave a user out, and the type promises one
   Post.query().with('user', (u) => u.where('name', 'a'))
   const maybeFixed: { body?: string } = flag ? { body: 'a' } : {}

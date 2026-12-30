@@ -7,6 +7,12 @@ import { Conditions, expressionOf } from './query.ts'
 
 export type Expression = RawBuilder<unknown>
 
+/** Each step works on the rows that the step before it gives. */
+export type Step =
+  | { readonly kind: 'filtered'; readonly refine: (query: Conditions<any, any>) => unknown }
+  | { readonly kind: 'one'; readonly order: (query: Order) => unknown }
+  | { readonly kind: 'through'; readonly next: Declaration }
+
 /** What a getter says about its relationship. */
 export interface Declaration {
   readonly owner: ModelDefinition
@@ -15,6 +21,7 @@ export interface Declaration {
   readonly relatedKey: string
   /** Every related row has these values. */
   readonly fixed: Readonly<Record<string, unknown>>
+  readonly steps: readonly Step[]
   readonly isList: boolean
   /** A key without its row is an error. Only a `belongsTo` has this. */
   readonly isRequired: boolean
@@ -39,28 +46,158 @@ const CONTENTS: Record<ColumnKind, string> = {
   json: 'JSON',
   timestamp: 'timestamps',
 }
+const DIRECTIONS: readonly string[] = ['asc', 'desc']
+
+interface OrderedColumn {
+  readonly name: string
+  readonly direction: 'asc' | 'desc'
+}
+
+/** The order in which `one` looks at the rows. */
+export class Order<R = any> {
+  readonly #columns: OrderedColumn[]
+
+  /** Adds what the methods get to `columns`. */
+  constructor(columns: OrderedColumn[]) {
+    this.#columns = columns
+  }
+
+  orderBy(column: keyof R, direction: 'asc' | 'desc' = 'asc'): this {
+    checkDirection(direction)
+    this.#columns.push({ name: column as string, direction })
+    return this
+  }
+
+  latest(this: Order<{ createdAt: unknown }>, column?: keyof R): this
+  latest(column: keyof R): this
+  latest(column: keyof R = 'createdAt' as keyof R): this {
+    return this.orderBy(column, 'desc')
+  }
+}
+
+export function checkDirection(direction: string): void {
+  if (!DIRECTIONS.includes(direction)) throw new Error(`orderBy does not know the direction "${direction}".`)
+}
+
+/** The relationship with one step more. A step can leave out the row that a `belongsTo` promises. */
+export function derive(declaration: Declaration, step: Step, isList = declaration.isList): Declaration {
+  return { ...declaration, steps: [...declaration.steps, step], isList, isRequired: false }
+}
+
+/** The model of the rows that the last step gives. */
+export function targetOf({ related, steps }: Declaration): ModelDefinition {
+  const last = steps.findLast((step) => step.kind === 'through')
+  return last === undefined ? related : targetOf(last.next)
+}
+
+/** Whether each step only adds conditions. */
+export function isFlat({ steps }: Declaration): boolean {
+  return steps.every(({ kind }) => kind === 'filtered')
+}
+
+/**
+ * Finds the same owners as `declaration`: a pick finds a row exactly when there is a row without null in its order.
+ * Without the pick, Postgres can join the tables.
+ */
+export function withoutLastPick(declaration: Declaration): Declaration {
+  const last = declaration.steps.at(-1)
+  if (last?.kind !== 'one') return declaration
+
+  const refine = (rows: Conditions<any, any>) => {
+    for (const { name } of decidingColumns(last.order).slice(0, -1)) rows.where(name, '!=', null)
+  }
+  return { ...declaration, steps: [...declaration.steps.slice(0, -1), { kind: 'filtered', refine }] }
+}
 
 /** The related rows, in a table with the alias of the level. */
 export function rowsOf(declaration: Declaration, level: number, match: Match): Rows {
   checkKeys(declaration)
-  const { related, fixed } = declaration
+  const { related, fixed, steps } = declaration
   const column = keyColumn(declaration, level)
-  const rows: Rows = {
+  const all: Rows = {
     from: tableAt(related, level),
     where: 'many' in match ? [match.many(column)] : [],
     key: 'one' in match ? { column, value: match.one } : undefined,
   }
-
   const conditions = new Conditions<unknown, Record<string, unknown>>(related, level)
   for (const [name, value] of Object.entries(fixed)) conditions.where(name, value)
-  return matching(rows, conditions)
+
+  let rows = matching(all, conditions)
+  let target = related
+  for (const step of steps) {
+    if (step.kind === 'filtered') {
+      const refinement = new Conditions<any, any>(target, level)
+      step.refine(refinement)
+      rows = matching(rows, refinement)
+    } else if (step.kind === 'one') {
+      rows = firstRowOf(rows, target, level, step.order)
+    } else {
+      rows = rowsBehind(rows, target, level, step.next)
+      target = targetOf(step.next)
+    }
+  }
+  return rows
+}
+
+/** The one row that `order` puts first. A row with null in a column of the order is never picked. */
+function firstRowOf(rows: Rows, model: ModelDefinition, level: number, order: (query: Order) => unknown): Rows {
+  const alias = aliasOf(level)
+  const columns = decidingColumns(order).map(({ name, direction }) => ({
+    column: sql.id(alias, columnName(model, name)),
+    direction,
+  }))
+  const isPresent = columns.slice(0, -1).map(({ column }) => sql`${column} is not null`)
+  const sorted = sql.join(columns.map(({ column, direction }) => sql`${column} ${sql.raw(direction)}`))
+  const startsDescending = columns[0]!.direction === 'desc'
+  const present: Rows = { ...rows, where: [...rows.where, ...isPresent] }
+  const first = firstOf(present, level, sql`${sql.id(alias)}.*`, sorted, startsDescending, sql`1`)
+  return { from: sql`${first} as ${sql.id(alias)}`, where: [] }
+}
+
+/** The columns that decide a pick. The last one is always `id`: it is unique, so nothing after it can decide. */
+function decidingColumns(order: (query: Order) => unknown): OrderedColumn[] {
+  const columns: OrderedColumn[] = []
+  order(new Order(columns))
+  const id = columns.findIndex(({ name }) => name === 'id')
+  if (id !== -1) return columns.slice(0, id + 1)
+  return [...columns, { name: 'id', direction: columns.at(-1)?.direction ?? 'asc' }]
+}
+
+/** The rows of `next` for all `rows` together, each of them once. */
+function rowsBehind(rows: Rows, model: ModelDefinition, level: number, next: Declaration): Rows {
+  const alias = sql.id(aliasOf(level))
+  const ownKey = sql.id(aliasOf(level), columnName(model, next.ownKey))
+  const where = whereAll(conditionsOf(rows))
+  const picks = next.steps.some(({ kind }) => kind === 'one')
+  if (!picks) {
+    return rowsOf(next, level, { many: (key) => sql`${key} in (select ${ownKey} from ${rows.from} ${where})` })
+  }
+
+  // With `in`, the pick would give one row for all `rows` together, and not one for each of them.
+  const picked = rowsOf(next, level + 1, { one: ownKey })
+  const pickedAlias = sql.id(aliasOf(level + 1))
+  return {
+    from: tableAt(targetOf(next), level),
+    where: [
+      sql`${alias}.id in (
+        select ${pickedAlias}.id from ${rows.from}
+        cross join lateral (
+          select ${pickedAlias}.* from ${picked.from} ${whereAll(conditionsOf(picked))}
+        ) as ${pickedAlias} ${where}
+      )`,
+    ],
+  }
 }
 
 /**
  * The two keys must be stored in the same way, and no fixed value can be missing.
  * Not in the constructor, because an error in a getter does not reach the application as it is.
  */
-export function checkKeys({ owner, related, ownKey, relatedKey, fixed }: Declaration): void {
+export function checkKeys({ owner, related, ownKey, relatedKey, fixed, steps }: Declaration): void {
+  for (const step of steps) {
+    if (step.kind === 'through') checkKeys(step.next)
+  }
+
   // `create` would leave the column out, and the row could then lie outside its own relationship.
   const missing = Object.keys(fixed).find((name) => fixed[name] === undefined)
   if (missing !== undefined) {

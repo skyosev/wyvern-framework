@@ -5,6 +5,7 @@ import type { Column, Columns, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
 import { Query } from './query.ts'
+import { derive } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
 import { Relation, Writable } from './relations.ts'
 import type { CheckFixed, Exact, FixedIn, KeysLike, loaded } from './relations.ts'
@@ -145,6 +146,7 @@ class Model<C extends Columns> {
       ownKey,
       relatedKey: (options?.relatedKey as string | undefined) ?? 'id',
       fixed: {},
+      steps: [],
       isList: false,
       isRequired: true,
     })
@@ -176,7 +178,10 @@ class Model<C extends Columns> {
     Missing<CreateOf<InstanceType<Related>>, K | keyof FixedIn<O>>
   >
   hasOne(related: ModelClass, relatedKey: string, options?: AnyOwnedOptions): Writable<any, any, any, any> {
-    return new Writable(this, ownedRows(this, related, relatedKey, false, options))
+    // Without an order, the row with the lowest `id` is the one.
+    const withoutOrder = () => {}
+    const rows = ownedRows(this, related, relatedKey, options)
+    return new Writable(this, derive(rows, { kind: 'one', order: withoutOrder }, false))
   }
 
   hasMany<Related extends ModelClass, K extends keyof KeysOf<InstanceType<Related>> & string>(
@@ -203,7 +208,7 @@ class Model<C extends Columns> {
     Missing<CreateOf<InstanceType<Related>>, K | keyof FixedIn<O>>
   >
   hasMany(related: ModelClass, relatedKey: string, options?: AnyOwnedOptions): Writable<any, any, any, any> {
-    return new Writable(this, ownedRows(this, related, relatedKey, true, options))
+    return new Writable(this, ownedRows(this, related, relatedKey, options))
   }
 }
 
@@ -222,7 +227,6 @@ function ownedRows(
   owner: object,
   related: ModelClass,
   relatedKey: string,
-  isList: boolean,
   { ownKey = 'id', where = {} }: AnyOwnedOptions = {},
 ): Declaration {
   return {
@@ -231,7 +235,8 @@ function ownedRows(
     ownKey,
     relatedKey,
     fixed: where as Record<string, unknown>,
-    isList,
+    steps: [],
+    isList: true,
     isRequired: false,
   }
 }

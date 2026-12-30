@@ -1,8 +1,9 @@
 import { readOne } from './loading.ts'
 import type { ModelDefinition } from './model.ts'
 import { Query } from './query.ts'
-import { checkKeys } from './related-rows.ts'
-import type { Declaration } from './related-rows.ts'
+import type { Conditions } from './query.ts'
+import { checkKeys, derive, targetOf } from './related-rows.ts'
+import type { Declaration, Order } from './related-rows.ts'
 
 // Exist only as types. They stand in exported interfaces and classes, so that a package can publish loaded models.
 export declare const relation: unique symbol
@@ -98,6 +99,15 @@ export type CheckFixed<O, R, Set> = [O] extends [{ readonly where: infer W exten
     ? { where: never }
     : unknown
 
+/** A condition can leave no row, so a single model can then be missing. */
+type Filtered<T> = T extends readonly any[] ? T : T | null
+
+/** A relationship without join rows, which have no place in the result of `through`. */
+type PlainRelation = { readonly [relation]: { result: any; model: any; row: any; joined: false; always: any } }
+type Through<T, Next> = Next extends { readonly [relation]: { result: infer T2; model: infer M2; row: infer R2 } }
+  ? Relation<T extends readonly any[] ? M2[] : T2 extends readonly any[] ? M2[] : M2 | null, M2, R2>
+  : never
+
 type StoredModel = Record<string, unknown>
 
 /** Not a method, because applications have relationships too. */
@@ -137,7 +147,25 @@ export class Relation<T, M, R, J extends boolean = false, A extends boolean = fa
 
   /** A query that finds only the related rows of this model. */
   query(): Query<M, R> {
-    return new Query<M, R>(this.#declaration.related, this.#declaration, this.#owner)
+    return new Query<M, R>(targetOf(this.#declaration), this.#declaration, this.#owner)
+  }
+
+  /** Only the related rows that match the conditions. */
+  filtered(refine: (query: Conditions<M, R>) => unknown): Relation<Filtered<T>, M, R, J> {
+    return new Relation(this.#owner, derive(this.#declaration, { kind: 'filtered', refine }))
+  }
+
+  /** The first of the related rows, in the order that `order` gives. */
+  one(order: (query: Order<R>) => unknown): Relation<M | null, M, R, J> {
+    return new Relation(this.#owner, derive(this.#declaration, { kind: 'one', order }, false))
+  }
+
+  /** The related rows of the related rows. */
+  through<X extends PlainRelation>(this: PlainRelation, next: (model: M) => X): Through<T, X> {
+    const { owner, declaration } = partsOf(this as Relation<any, any, any>)
+    const step = declarationThrough(targetOf(declaration), next)
+    const isList = declaration.isList || step.isList
+    return new Relation(owner, derive(declaration, { kind: 'through', next: step }, isList)) as Through<T, X>
   }
 }
 
@@ -166,25 +194,48 @@ export class Writable<T, M, R, V> extends Relation<T, M, R> {
   }
 }
 
-/** Reads the getter without a row, so a getter that is not a relationship can fail on the missing columns. */
 export function declarationOf(model: ModelDefinition, name: string): Declaration {
+  const missing = `${model.name} has no relationship "${name}".`
+  return declarationFrom(model, (blank) => blank[name], `The getter "${name}"`, missing)
+}
+
+function declarationThrough(model: ModelDefinition, next: (model: any) => unknown): Declaration {
+  const missing = `The callback of through gives no relationship of ${model.name}.`
+  return declarationFrom(model, next, 'The callback of through', missing)
+}
+
+/** Reads the relationship without a row, so `read` can fail on the missing columns. */
+function declarationFrom(
+  model: ModelDefinition,
+  read: (blank: StoredModel) => unknown,
+  reader: string,
+  missing: string,
+): Declaration {
+  const blank: StoredModel = Object.create(model.prototype)
   let found: unknown
   try {
-    found = Object.create(model.prototype)[name]
+    found = read(blank)
   } catch (error) {
     throw new Error(
-      `The getter "${name}" of ${model.name} failed without a row, so it cannot be used as a relationship.`,
+      `${reader} of ${model.name} failed without a row, so it cannot be used as a relationship.`,
       { cause: error },
     )
   }
-  if (!(found instanceof Relation)) throw new Error(`${model.name} has no relationship "${name}".`)
-  return partsOf(found).declaration
+  if (!(found instanceof Relation)) throw new Error(missing)
+
+  const { owner, declaration } = partsOf(found)
+  // The keys of a relationship of another model belong to other rows.
+  if (owner !== blank) throw new Error(`${reader} of ${model.name} must start from the model that it gets.`)
+  return declaration
 }
 
-function notLoaded({ owner, related, ownKey, relatedKey }: Declaration): Error {
-  const column = ownKey === 'id' ? relatedKey : ownKey
+function notLoaded(declaration: Declaration): Error {
+  const { owner, ownKey, relatedKey, steps } = declaration
+  const goesThrough = steps.some(({ kind }) => kind === 'through')
+  // The key leads to a table between, and not to the model that the message names.
+  const column = goesThrough ? '' : ` (${ownKey === 'id' ? relatedKey : ownKey})`
   return new Error(
-    `This ${owner.name} was read without its relationship to ${related.name} (${column}). ` +
+    `This ${owner.name} was read without its relationship to ${targetOf(declaration).name}${column}. ` +
       'Add it to with(...), or read it with .get().',
   )
 }

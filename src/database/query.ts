@@ -10,14 +10,19 @@ import type { Load } from './loading.ts'
 import type { ModelClass, ModelDefinition } from './model.ts'
 import {
   aliasOf,
+  checkDirection,
   checkKeys,
   conditionsOf,
+  derive,
   firstOf,
+  isFlat,
   keyColumn,
   matching,
   rowsOf,
   tableAt,
+  targetOf,
   whereAll,
+  withoutLastPick,
 } from './related-rows.ts'
 import type { Declaration, Expression, Rows } from './related-rows.ts'
 import { declarationOf } from './relations.ts'
@@ -35,7 +40,6 @@ import type {
 } from './relations.ts'
 
 const OPERATORS = ['=', '!=', '<', '<=', '>', '>=', 'like', 'ilike', 'in', 'not in']
-const DIRECTIONS = ['asc', 'desc']
 const DEFAULT_PAGE_SIZE = 15
 /** The dot keeps it apart from every column of a model. */
 const OWNER_KEY = 'owner.key'
@@ -95,7 +99,8 @@ export class Conditions<M, R> {
   /** Finds the rows that have a related row, and with `refine` only a related row that matches it. */
   whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
     const declaration = declarationOf(this.#model, name as string)
-    return this.#add('and', sql`exists ${relatedValue(sql`1`, declaration, this.#level, refine)}`)
+    const searched = refine === undefined ? withoutLastPick(declaration) : declaration
+    return this.#add('and', sql`exists ${relatedValue(sql`1`, searched, this.#level, refine)}`)
   }
 
   #add(joinedWith: 'and' | 'or', expression: Expression | undefined): this {
@@ -151,11 +156,12 @@ function relatedValue(
   refine?: (query: Conditions<any, any>) => unknown,
 ): Expression {
   const ownKey = sql.id(aliasOf(level), columnName(declaration.owner, declaration.ownKey))
-  const conditions = new Conditions<any, any>(declaration.related, level + 1)
-  refine?.(conditions)
-
-  const rows = matching(rowsOf(declaration, level + 1, { one: ownKey }), conditions)
-  return sql`(select ${what} from ${rows.from} ${whereAll(conditionsOf(rows))})`
+  const refined = refine === undefined ? declaration : derive(declaration, { kind: 'filtered', refine })
+  const rows = rowsOf(refined, level + 1, { one: ownKey })
+  // Postgres turns an `exists` into a join, which is fast when the steps only add conditions. Any other step has a
+  // subquery, and the join would run it for each pair of rows. An `offset` prevents the join.
+  const withoutJoin = isFlat(declaration) ? sql`` : sql`offset 0`
+  return sql`(select ${what} from ${rows.from} ${whereAll(conditionsOf(rows))} ${withoutJoin})`
 }
 
 /** What a callback gives back: only the model with what was loaded, because comparing two whole queries is slow. */
@@ -274,7 +280,7 @@ export class Query<M, R> extends Conditions<M, R> {
 
     const declaration = declarationOf(this.#model, name)
     checkKeys(declaration)
-    const child = new Query<any, any>(declaration.related)
+    const child = new Query<any, any>(targetOf(declaration))
     if (refine !== undefined && refine(child) !== child) {
       throw new Error(`The callback of with('${name}') must return the query that it gets.`)
     }
@@ -283,7 +289,7 @@ export class Query<M, R> extends Conditions<M, R> {
 
   orderBy(column: keyof R, direction: 'asc' | 'desc' = 'asc'): this {
     const name = columnName(this.#model, column as string)
-    if (!DIRECTIONS.includes(direction)) throw new Error(`orderBy does not know the direction "${direction}".`)
+    checkDirection(direction)
     if (this.#order.length === 0) this.#startsDescending = direction === 'desc'
     this.#order.push(sql`${sql.id(name)} ${sql.raw(direction)}`)
     if (column === 'id') this.#isOrderedById = true
@@ -395,7 +401,7 @@ export class Query<M, R> extends Conditions<M, R> {
     if (keys.length === 0) return new Map()
 
     const isText = columnOf(declaration.owner, declaration.ownKey).kind === 'text'
-    const isPlain = this.#limit === undefined && !isText
+    const isPlain = this.#limit === undefined && !isText && isFlat(declaration)
     const statement = isPlain
       ? this.#selectByKeys(declaration, keys)
       : this.#selectForEachKey(declaration, keys, isText)
