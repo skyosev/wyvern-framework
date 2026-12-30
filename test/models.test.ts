@@ -46,6 +46,14 @@ test('fills createdAt and updatedAt', async (t) => {
   })
 })
 
+test('names find and findOrFail outside a scope', async () => {
+  const fromFind = await errorOf(Post.find(1))
+  const fromFindOrFail = await errorOf(Post.findOrFail(1))
+
+  assert.equal(fromFind.message, 'Post.find() was called outside a request, a command and a test.')
+  assert.equal(fromFindOrFail.message, 'Post.findOrFail() was called outside a request, a command and a test.')
+})
+
 test('finds a row by its id', async () => {
   await inCommand(app, async () => {
     await addPost({ title: 'First' })
@@ -147,6 +155,18 @@ test('refuses a number that is not a safe integer', async () => {
       assert.throws(() => Post.query().where('id', number), { name: 'RangeError', message: /Post\.id/ })
       assert.throws(() => Post.query().where('id', 'in', [number]), { name: 'RangeError', message: /Post\.id/ })
     }
+  })
+})
+
+test('names the column of an invalid date', async (t) => {
+  await inCommand(app, async () => {
+    const statements = recordStatements(t)
+    const expected = { name: 'RangeError', message: 'Post.publishedAt cannot be an invalid date.' }
+
+    await assert.rejects(addPost({ publishedAt: new Date('x') }), expected)
+    assert.throws(() => Post.query().where('publishedAt', new Date('x')), expected)
+
+    assert.deepEqual(statements, [])
   })
 })
 

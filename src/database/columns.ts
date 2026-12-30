@@ -40,6 +40,17 @@ const wholeNumber: Format<number> = {
 
 const unchanged: Format<any> = { write: (value) => value, read: (value) => value }
 
+const moment: Format<Date> = {
+  write(value, name) {
+    // `pg` reads `infinity` as a number, and a model that was read must be writable again.
+    if (value instanceof Date && Number.isNaN(value.getTime())) {
+      throw new RangeError(`${name} cannot be an invalid date.`)
+    }
+    return value
+  },
+  read: (value) => value as Date,
+}
+
 // `pg` would write an array as an array of Postgres.
 const asJson: Format<any> = { write: (value) => JSON.stringify(value), read: (value) => value }
 
@@ -64,7 +75,7 @@ export function boolean(): Column<boolean, Plain> {
 }
 
 export function timestamp(): Column<Date, Plain> {
-  return column(unchanged)
+  return column(moment)
 }
 
 export function json<T = unknown>(): Column<NoInfer<T>, Plain> {

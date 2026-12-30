@@ -1,4 +1,5 @@
 import { sql } from 'kysely'
+import { currentScope } from '../scope.ts'
 import { columnList, columnName, FROM_DATABASE, isHidden, modelFrom, readRow, writeValue } from './columns.ts'
 import type { Column, Columns } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
@@ -168,11 +169,14 @@ export function model<const C extends Columns & { id: Column<number, any> }>(
       return new Query(this)
     }
 
-    static find(id: number) {
+    // `new Query` outside a scope would throw at the call, and its error would name `query()`.
+    static async find(id: number) {
+      currentScope(`${this.name}.find()`)
       return new Query(this).find(id)
     }
 
-    static findOrFail(id: number) {
+    static async findOrFail(id: number) {
+      currentScope(`${this.name}.findOrFail()`)
       return new Query(this).findOrFail(id)
     }
 
