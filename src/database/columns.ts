@@ -5,6 +5,10 @@ export interface Flags {
   /** `create` accepts a model without this column. */
   optional: boolean
   hidden: boolean
+  /** The type of a sum of the column, or `never`. */
+  sum: unknown
+  /** Postgres has a smallest and a largest value of the column. */
+  extreme: boolean
   /** How the column stores a key, if it can. A `decimal` cannot: it is a string only in TypeScript. */
   key: 'number' | 'text' | 'none'
 }
@@ -27,10 +31,16 @@ const definition: unique symbol = Symbol('definition')
 
 export interface Column<T, F extends Flags> {
   readonly [definition]: Definition<T>
-  nullable(): Column<T | null, { optional: true; hidden: F['hidden']; key: F['key'] }>
-  default(): Column<T, { optional: true; hidden: F['hidden']; key: F['key'] }>
+  nullable(): Column<
+    T | null,
+    { optional: true; hidden: F['hidden']; sum: F['sum']; extreme: F['extreme']; key: F['key'] }
+  >
+  default(): Column<T, { optional: true; hidden: F['hidden']; sum: F['sum']; extreme: F['extreme']; key: F['key'] }>
   /** The column can be read on the server, and is left out of JSON. */
-  hidden(): Column<T, { optional: F['optional']; hidden: true; key: F['key'] }>
+  hidden(): Column<
+    T,
+    { optional: F['optional']; hidden: true; sum: F['sum']; extreme: F['extreme']; key: F['key'] }
+  >
 }
 
 export type Columns = Record<string, Column<any, any>>
@@ -41,7 +51,9 @@ export interface Described {
   readonly columns: Columns
 }
 
-type Plain<Key extends Flags['key']> = { optional: false; hidden: false; key: Key }
+type Plain<Key extends Flags['key']> = { optional: false; hidden: false; sum: never; extreme: true; key: Key }
+type Summed<T, Key extends Flags['key']> = { optional: false; hidden: false; sum: T; extreme: true; key: Key }
+type Unordered = { optional: false; hidden: false; sum: never; extreme: false; key: 'none' }
 
 /** Tells the framework from an application that calls the constructor of a model. */
 export const FROM_DATABASE: unique symbol = Symbol('from database')
@@ -70,7 +82,7 @@ const moment: Format<Date> = {
 // `pg` would write an array as an array of Postgres.
 const asJson: Format<any> = { write: (value) => JSON.stringify(value), read: (value) => value }
 
-export function id(): Column<number, { optional: true; hidden: false; key: 'number' }> {
+export function id(): Column<number, { optional: true; hidden: false; sum: never; extreme: true; key: 'number' }> {
   return column('integer', wholeNumber)
 }
 
@@ -79,15 +91,15 @@ export function string<T extends string = string>(): Column<NoInfer<T>, Plain<'t
   return column('text', unchanged)
 }
 
-export function integer(): Column<number, Plain<'number'>> {
+export function integer(): Column<number, Summed<number, 'number'>> {
   return column('integer', wholeNumber)
 }
 
-export function decimal(): Column<string, Plain<'none'>> {
+export function decimal(): Column<string, Summed<string, 'none'>> {
   return column('decimal', unchanged)
 }
 
-export function boolean(): Column<boolean, Plain<'none'>> {
+export function boolean(): Column<boolean, Unordered> {
   return column('boolean', unchanged)
 }
 
@@ -95,7 +107,7 @@ export function timestamp(): Column<Date, Plain<'none'>> {
   return column('timestamp', moment)
 }
 
-export function json<T = unknown>(): Column<NoInfer<T>, Plain<'none'>> {
+export function json<T = unknown>(): Column<NoInfer<T>, Unordered> {
   return column('json', asJson)
 }
 

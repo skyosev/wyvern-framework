@@ -2,4 +2,4 @@
 import { Post } from './blog.ts'
 
 export const postPage = () =>
-  Post.query().with('user').with('comments', (comments) => comments.with('user')).get()
+  Post.query().with('user').with('comments', (comments) => comments.with('user')).withCount('comments').get()

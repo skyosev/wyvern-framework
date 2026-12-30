@@ -45,12 +45,13 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   const filtered = await Post.query()
     .with('taylor')
     .with('editor', (editor) => editor.where('name', 'a').with('posts'))
-    .with('user', (author) => author.with('posts'))
+    .with('user', (author) => author.with('posts').withCount('posts'))
     .firstOrFail()
   holds<Equal<null extends typeof filtered.taylor.value ? true : false, true>>()
   holds<Equal<null extends typeof filtered.editor.value ? true : false, true>>()
   filtered.editor.value?.posts.value
   filtered.user.value.posts.value
+  holds<Equal<typeof filtered.user.value.postsCount, number>>()
   holds<Equal<Awaited<ReturnType<typeof post.taylor.get>>, User | null>>()
 
   // a condition on the table between, also with a value from the call
@@ -91,12 +92,62 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   // a condition on a relationship that picks a row
   await User.query().whereHas('latestPost', (posts) => posts.where('title', 'a')).get()
 
+  // aggregates
+  const busy = await User.query()
+    .withCount('posts')
+    .withSum('posts', 'votes')
+    .withMax('posts', 'publishedAt')
+    .withExists('letters')
+    .orderBy('postsCount', 'desc')
+    .firstOrFail()
+  holds<Equal<typeof busy.postsCount, number>>()
+  holds<Equal<typeof busy.postsSumVotes, number>>()
+  holds<Equal<typeof busy.postsMaxPublishedAt, Date | null>>()
+  const sentBusy = {} as Json<typeof busy>
+  interface SentBusy {
+    readonly id: number
+    readonly name: string
+    readonly email: string
+    readonly createdAt: string
+    postsCount: number
+    postsSumVotes: number
+    postsMaxPublishedAt: string | null
+    lettersExists: boolean
+  }
+  holds<Equal<typeof sentBusy, { [K in keyof SentBusy]: SentBusy[K] }>>()
+  const money = await User.query()
+    .withSum('posts', 'price')
+    .withAvg('posts', 'votes')
+    .withAvg('posts', 'price')
+    .withMin('posts', 'title')
+    .firstOrFail()
+  holds<Equal<typeof money.postsSumPrice, string>>()
+  holds<Equal<typeof money.postsAvgVotes, number | null>>()
+  holds<Equal<typeof money.postsAvgPrice, string | null>>()
+  holds<Equal<typeof money.postsMinTitle, string | null>>()
+  const users = await User.query()
+    .withCount('posts')
+    .withMax('posts', 'publishedAt')
+    .orderBy('postsCount', 'desc')
+    .paginate()
+  users.data[0]?.postsCount
+
+  // filters
+  await User.query()
+    .whereDoesntHave('posts')
+    .whereCount('posts', '>=', 3, (posts) => posts.where('votes', '>', 10))
+    .get()
+  await User.query().where('email', 'like', '%@laravel.com').orWhere((u) => u.whereHas('posts')).get()
+  await User.query().whereHas('posts', (posts) => posts.where('votes', '>', 10)).get()
+  await User.query().whereCount('posts', '>=', 3).get()
+
   // load into models that were already read
-  const full = await post.load((p) => p.with('user'))
+  const full = await post.load((p) => p.with('user').withCount('comments'))
   holds<Equal<typeof full.user.value.name, string>>()
   const again = await full.load((p) => p.with('comments'))
   again.user.value.name
   again.comments.value
+  again.commentsCount
   const many = await Post.load([full], (p) => p.with('editor'))
   many[0]!.user.value.name
   many[0]!.editor.value?.name
@@ -188,6 +239,16 @@ export async function invalid(post: Post, user: User, names: NotExact, flag: boo
   user.posts.one((posts) => posts.where('votes', 1))
   // @ts-expect-error latest without a column needs createdAt
   letters.one((found) => found.latest())
+  // @ts-expect-error not counted
+  post.commentsCount
+  // @ts-expect-error a hidden column would reach the browser
+  Post.query().withMax('user', 'password')
+  // @ts-expect-error a sum of text
+  User.query().withSum('posts', 'title')
+  // @ts-expect-error an order by a count that was not asked for
+  User.query().orderBy('postsCount')
+  // @ts-expect-error Postgres has no largest boolean
+  Post.query().withMax('comments', 'approved')
   // @ts-expect-error a condition would leave a user out, and the type promises one
   Post.query().with('user', (u) => u.where('name', 'a'))
   const maybeFixed: { body?: string } = flag ? { body: 'a' } : {}

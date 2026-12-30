@@ -1,5 +1,5 @@
 import { readOne } from './loading.ts'
-import type { ModelDefinition } from './model.ts'
+import type { extremes, ModelDefinition, sums } from './model.ts'
 import { Query } from './query.ts'
 import type { Conditions } from './query.ts'
 import { checkDeclaration, derive, targetOf } from './related-rows.ts'
@@ -10,6 +10,7 @@ export declare const relation: unique symbol
 export declare const loaded: unique symbol
 export declare const element: unique symbol
 export declare const chosen: unique symbol
+export declare const aggregates: unique symbol
 
 type AnyRelation = { readonly [relation]: { result: any; model: any; row: any; joined: any; always: any } }
 
@@ -45,6 +46,17 @@ export type LoadedAs<X, N> = X extends { readonly [relation]: { result: infer T 
 export type LoadedNames<M, N extends keyof M> = [Extract<N, RelationNames<M>>] extends [never]
   ? unknown
   : { [P in Extract<N, RelationNames<M>>]: LoadedAs<M[P], RelatedOf<M[P]>> }
+
+/** The properties that a query computed from related rows. */
+export interface Counted<A> {
+  readonly [aggregates]: A
+}
+export type Aggregate<N extends string, V> = { readonly [K in N]: V } & Counted<{ [K in N]: V }>
+export type AggregatesOf<M> = M extends { readonly [aggregates]: infer A } ? A : {}
+/** The columns of the model that have a sum, with its type. */
+export type SumsOf<M> = M extends { readonly [sums]: infer S } ? S : never
+/** The columns of the model that have a smallest and a largest value, with its type. */
+export type ExtremesOf<M> = M extends { readonly [extremes]: infer S } ? S : never
 
 type NoDuplicateUnion<T, U = T> = [T] extends [never]
   ? false

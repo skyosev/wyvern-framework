@@ -99,7 +99,7 @@ export function isFlat({ steps }: Declaration): boolean {
  * Finds the same owners as `declaration`: a pick finds a row exactly when there is a row without null in its order.
  * Without the pick, Postgres can join the tables.
  */
-export function withoutLastPick(declaration: Declaration): Declaration {
+function withoutLastPick(declaration: Declaration): Declaration {
   const last = declaration.steps.at(-1)
   if (last?.kind !== 'one') return declaration
 
@@ -137,6 +137,32 @@ export function rowsOf(declaration: Declaration, level: number, match: Match): R
     }
   }
   return rows
+}
+
+/** `(select <what> …)` from the rows that are related to the row at `level`. */
+export function relatedValue(
+  what: Expression,
+  declaration: Declaration,
+  level: number,
+  refine?: (query: Conditions<any, any>) => unknown,
+): Expression {
+  const ownKey = sql.id(aliasOf(level), columnName(declaration.owner, declaration.ownKey))
+  const refined = refine === undefined ? declaration : derive(declaration, { kind: 'filtered', refine })
+  const rows = rowsOf(refined, level + 1, { one: ownKey })
+  // Postgres turns an `exists` into a join, which is fast when the steps only add conditions. Any other step has a
+  // subquery, and the join would run it for each pair of rows. An `offset` prevents the join.
+  const withoutJoin = isFlat(declaration) ? sql`` : sql`offset 0`
+  return sql`(select ${what} from ${rows.from} ${whereAll(conditionsOf(rows))} ${withoutJoin})`
+}
+
+/** Whether a row is related to the row at `level`, and with `refine` a row that matches it. */
+export function relatedExists(
+  declaration: Declaration,
+  level: number,
+  refine?: (query: Conditions<any, any>) => unknown,
+): Expression {
+  const searched = refine === undefined ? withoutLastPick(declaration) : declaration
+  return sql`exists ${relatedValue(sql`1`, searched, level, refine)}`
 }
 
 /** The one row that `order` puts first. A row with null in a column of the order is never picked. */

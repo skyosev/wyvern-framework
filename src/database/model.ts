@@ -4,19 +4,21 @@ import { columnList, columnName, FROM_DATABASE, isHidden, modelFrom, readRow, wr
 import type { Column, Columns, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
-import { loadInto } from './loading.ts'
+import { loadInto, sentWith } from './loading.ts'
 import { Query } from './query.ts'
 import type { Loader, Loads } from './query.ts'
 import { derive } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
 import { Relation, Writable } from './relations.ts'
-import type { CheckFixed, Exact, FixedIn, KeysLike, loaded } from './relations.ts'
+import type { aggregates, CheckFixed, Exact, FixedIn, KeysLike, loaded } from './relations.ts'
 
 // Exist only as types. The row of a class is not reachable from its instance without them.
 declare const row: unique symbol
 declare const visible: unique symbol
 declare const creatable: unique symbol
 declare const keys: unique symbol
+export declare const sums: unique symbol
+export declare const extremes: unique symbol
 
 type Row<C> = { [K in keyof C]: C[K] extends Column<infer T, any> ? T : never }
 type NamesWith<C, F> = {
@@ -27,6 +29,24 @@ type Create<C> = Flat<
   { [K in NamesWith<C, { optional: false }>]: Row<C>[K] } & { [K in NamesWith<C, { optional: true }>]?: Row<C>[K] }
 >
 type Visible<C> = Omit<Row<C>, NamesWith<C, { hidden: true }>>
+type Sums<C> = {
+  [K in keyof C as C[K] extends Column<any, infer G extends Flags>
+    ? G['hidden'] extends true
+      ? never
+      : [G['sum']] extends [never]
+        ? never
+        : K
+    : never]: C[K] extends Column<any, infer G extends Flags> ? G['sum'] : never
+}
+type Extremes<C> = {
+  [K in keyof C as C[K] extends Column<any, infer G extends Flags>
+    ? G['hidden'] extends true
+      ? never
+      : G['extreme'] extends true
+        ? K
+        : never
+    : never]: C[K] extends Column<infer T, any> ? T : never
+}
 /** The columns that can be a key of a relationship, with the way in which they store it. */
 type Keys<C> = {
   [K in keyof C as C[K] extends Column<any, infer G extends Flags> ? (G['key'] extends 'none' ? never : K) : never]:
@@ -62,7 +82,7 @@ export type Json<T> = unknown extends T
         : T extends readonly (infer Item)[]
           ? Json<Item>[]
           : T extends { readonly [visible]: infer V }
-            ? Flat<{ [K in keyof V]: Json<K extends keyof T ? T[K] : V[K]> } & JsonOfLoaded<T>>
+            ? Flat<{ [K in keyof V]: Json<K extends keyof T ? T[K] : V[K]> } & JsonOfLoaded<T> & JsonOfAggregates<T>>
             : T extends object
               ? { [K in keyof T]: Json<T[K]> }
               : never
@@ -71,11 +91,14 @@ type JsonOfLoaded<T> = {
     ? Json<V>
     : never
 }
+type JsonOfAggregates<T> = T extends { readonly [aggregates]: infer A } ? { [K in keyof A]: Json<A[K]> } : {}
 
 class Model<C extends Columns> {
   declare readonly [row]: Row<C>
   declare readonly [visible]: Visible<C>
   declare readonly [creatable]: Create<C>
+  declare readonly [sums]: Sums<C>
+  declare readonly [extremes]: Extremes<C>
   declare readonly [keys]: Keys<C>
 
   constructor(token: typeof FROM_DATABASE) {
@@ -139,12 +162,14 @@ class Model<C extends Columns> {
     return Object.fromEntries(picked)
   }
 
-  /** What the browser gets: the visible columns and the loaded relationships. */
+  /** What the browser gets: the visible columns, the loaded relationships and the aggregates. */
   toJSON(): unknown {
     const model = modelOf(this)
+    const { aggregates } = sentWith(this)
     const sent = Object.entries(this).flatMap(([name, value]): [string, unknown][] => {
       if (value instanceof Relation) return [[name, (value as unknown as { value: unknown }).value]]
-      return Object.hasOwn(model.columns, name) && !isHidden(model, name) ? [[name, value]] : []
+      const isVisible = Object.hasOwn(model.columns, name) && !isHidden(model, name)
+      return isVisible || aggregates.has(name) ? [[name, value]] : []
     })
     return Object.fromEntries(sent)
   }

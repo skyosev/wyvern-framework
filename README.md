@@ -193,6 +193,34 @@ this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } })
 - A filter such as `whereHas('latestPost', ...)` needs an index on the foreign key, and is fastest with one on the key and the order, here `(user_id, published_at)`: 7 ms in place of 0.14 s for 500,000 posts. The same index helps `with` when it has a `limit`, and `user.posts.query()` with `limit`, `first` or `paginate`.
 - A `hasOne` needs an index on its foreign key too. `.references(...)` in a migration creates none, so add `.index()`.
 
+### Count and filter
+
+```ts
+const users = await User.query()
+  .withCount('posts')
+  .withMax('posts', 'publishedAt')
+  .orderBy('postsCount', 'desc')
+  .paginate()
+users.data[0]?.postsCount
+
+await User.query().whereHas('posts', (posts) => posts.where('votes', '>', 10)).get()
+await User.query().whereDoesntHave('posts').get()
+await User.query().whereCount('posts', '>=', 3).get()
+```
+
+| Method | Property | Without related rows |
+|---|---|---|
+| `withCount('posts')` | `postsCount` | 0 |
+| `withExists('posts')` | `postsExists` | `false` |
+| `withSum('posts', 'votes')` | `postsSumVotes` | 0 |
+| `withAvg('posts', 'votes')` | `postsAvgVotes` | `null` |
+| `withMin`, `withMax('posts', 'publishedAt')` | `postsMaxPublishedAt` | `null` |
+
+- The property is a part of the model and of its JSON.
+- The sum and the average of a `decimal` column are text, so that no digit is lost.
+- In an order by such a property, `null` comes last in both directions.
+- `load` counts again. `loadMissing` keeps a count that is there.
+
 ## Commands
 
 | Command | What it does |

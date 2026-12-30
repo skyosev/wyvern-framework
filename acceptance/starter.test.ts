@@ -205,8 +205,10 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 function holds<_T extends true>(): void {}
 
-const name = (await postPage())[0]!.comments.value[0]!.user.value.name
+const post = (await postPage())[0]!
+const { name } = post.comments.value[0]!.user.value
 holds<Equal<typeof name, string>>()
+holds<Equal<typeof post.commentsCount, number>>()
 `,
     )
     const compilerArguments = [

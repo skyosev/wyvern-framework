@@ -134,3 +134,22 @@ export function watchStatements(t: TestContext, onStatement: (text: string, valu
   })
   return mock
 }
+
+/** Keeps the answer to the first statement that contains `part` from its caller, until `release` is called. */
+export function holdAnswer(t: TestContext, part: string): { isAnswered: Promise<void>; release: () => void } {
+  const original = pg.Client.prototype.query as (...args: unknown[]) => unknown
+  const answered = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  let isHeld = false
+  t.mock.method(pg.Client.prototype, 'query', async function (this: pg.Client, ...args: unknown[]) {
+    const answer = await original.apply(this, args)
+    if (!isHeld && typeof args[0] === 'string' && args[0].includes(part)) {
+      isHeld = true
+      answered.resolve()
+      await released.promise
+    }
+    return answer
+  })
+  t.after(() => released.resolve())
+  return { isAnswered: answered.promise, release: released.resolve }
+}

@@ -2,10 +2,12 @@ import { sql } from 'kysely'
 import { abort } from '../errors.ts'
 import { currentScope, request } from '../scope.ts'
 import type { Scope } from '../scope.ts'
+import { columnAggregateOf, countOf, existenceOf } from './aggregates.ts'
+import type { AggregateFunction, RelatedAggregate } from './aggregates.ts'
 import { columnList, columnName, columnOf, modelFrom, readInteger, writeValue } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
-import { loadInto } from './loading.ts'
+import { loadInto, setAggregate } from './loading.ts'
 import type { Load } from './loading.ts'
 import type { ModelClass, ModelDefinition } from './model.ts'
 import {
@@ -13,22 +15,25 @@ import {
   checkDirection,
   checkDeclaration,
   conditionsOf,
-  derive,
   firstOf,
   isFlat,
   keyColumn,
   matching,
+  relatedExists,
+  relatedValue,
   rowsOf,
   tableAt,
   targetOf,
   whereAll,
-  withoutLastPick,
 } from './related-rows.ts'
 import type { Declaration, Expression, Rows } from './related-rows.ts'
 import { declarationOf } from './relations.ts'
 import type {
+  Aggregate,
+  AggregatesOf,
   AlwaysNames,
   chosen,
+  ExtremesOf,
   FilterableNames,
   LoadedAs,
   LoadedNames,
@@ -37,9 +42,11 @@ import type {
   RelatedOf,
   RelatedRow,
   RelationNames,
+  SumsOf,
 } from './relations.ts'
 
-const OPERATORS = ['=', '!=', '<', '<=', '>', '>=', 'like', 'ilike', 'in', 'not in']
+const COMPARISONS = ['=', '!=', '<', '<=', '>', '>=']
+const OPERATORS = [...COMPARISONS, 'like', 'ilike', 'in', 'not in']
 const DEFAULT_PAGE_SIZE = 15
 /** The dot keeps it apart from every column of a model. */
 const OWNER_KEY = 'owner.key'
@@ -98,9 +105,29 @@ export class Conditions<M, R> {
 
   /** Finds the rows that have a related row, and with `refine` only a related row that matches it. */
   whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
+    return this.#add('and', relatedExists(declarationOf(this.#model, name as string), this.#level, refine))
+  }
+
+  /** Finds exactly the rows that `whereHas` with the same arguments leaves out. */
+  whereDoesntHave<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
+    const exists = relatedExists(declarationOf(this.#model, name as string), this.#level, refine)
+    return this.#add('and', sql`not ${exists}`)
+  }
+
+  /** Compares the number of related rows, and with `refine` only of those that match it. */
+  whereCount<K extends RelationNames<M>>(
+    name: K,
+    operator: '=' | '!=' | '<' | '<=' | '>' | '>=',
+    count: number,
+    refine?: (query: RelatedConditions<M[K]>) => unknown,
+  ): this {
+    if (!COMPARISONS.includes(operator)) {
+      throw new Error(`whereCount does not know the operator "${operator}".`)
+    }
+    assertSize('whereCount', count, 0)
     const declaration = declarationOf(this.#model, name as string)
-    const searched = refine === undefined ? withoutLastPick(declaration) : declaration
-    return this.#add('and', sql`exists ${relatedValue(sql`1`, searched, this.#level, refine)}`)
+    const found = relatedValue(sql`count(*)`, declaration, this.#level, refine)
+    return this.#add('and', sql`${found} ${sql.raw(operator)} ${parameter(count)}`)
   }
 
   #add(joinedWith: 'and' | 'or', expression: Expression | undefined): this {
@@ -148,22 +175,6 @@ export class Conditions<M, R> {
   }
 }
 
-/** `(select <what> …)` from the rows that are related to the row at `level`. */
-function relatedValue(
-  what: Expression,
-  declaration: Declaration,
-  level: number,
-  refine?: (query: Conditions<any, any>) => unknown,
-): Expression {
-  const ownKey = sql.id(aliasOf(level), columnName(declaration.owner, declaration.ownKey))
-  const refined = refine === undefined ? declaration : derive(declaration, { kind: 'filtered', refine })
-  const rows = rowsOf(refined, level + 1, { one: ownKey })
-  // Postgres turns an `exists` into a join, which is fast when the steps only add conditions. Any other step has a
-  // subquery, and the join would run it for each pair of rows. An `offset` prevents the join.
-  const withoutJoin = isFlat(declaration) ? sql`` : sql`offset 0`
-  return sql`(select ${what} from ${rows.from} ${whereAll(conditionsOf(rows))} ${withoutJoin})`
-}
-
 /** What a callback gives back: only the model with what was loaded, because comparing two whole queries is slow. */
 export interface Loads<N> {
   readonly [chosen]: N
@@ -184,6 +195,28 @@ export interface Loading<M, R, F extends boolean> {
     name: One<K>,
     refine: (query: Query<RelatedOf<M[K]>, RelatedRow<M[K]>>) => Loads<N>,
   ): Next<F, M & { [P in K]: LoadedAs<M[P], N> }, R>
+
+  withCount<K extends RelationNames<M> & string>(
+    name: One<K>,
+    refine?: (query: RelatedConditions<M[K]>) => unknown,
+  ): Next<F, M & Aggregate<`${K}Count`, number>, R>
+  withExists<K extends RelationNames<M> & string>(name: One<K>): Next<F, M & Aggregate<`${K}Exists`, boolean>, R>
+  withSum<K extends RelationNames<M> & string, C extends keyof SumsOf<RelatedOf<M[K]>> & string>(
+    name: One<K>,
+    column: One<C>,
+  ): Next<F, M & Aggregate<`${K}Sum${Capitalize<C>}`, SumsOf<RelatedOf<M[K]>>[C]>, R>
+  withAvg<K extends RelationNames<M> & string, C extends keyof SumsOf<RelatedOf<M[K]>> & string>(
+    name: One<K>,
+    column: One<C>,
+  ): Next<F, M & Aggregate<`${K}Avg${Capitalize<C>}`, SumsOf<RelatedOf<M[K]>>[C] | null>, R>
+  withMin<K extends RelationNames<M> & string, C extends keyof ExtremesOf<RelatedOf<M[K]>> & string>(
+    name: One<K>,
+    column: One<C>,
+  ): Next<F, M & Aggregate<`${K}Min${Capitalize<C>}`, ExtremesOf<RelatedOf<M[K]>>[C] | null>, R>
+  withMax<K extends RelationNames<M> & string, C extends keyof ExtremesOf<RelatedOf<M[K]>> & string>(
+    name: One<K>,
+    column: One<C>,
+  ): Next<F, M & Aggregate<`${K}Max${Capitalize<C>}`, ExtremesOf<RelatedOf<M[K]>>[C] | null>, R>
 }
 
 type Next<F extends boolean, M, R> = F extends true ? Query<M, R> : Loader<M, R>
@@ -208,7 +241,18 @@ interface Selection {
   offset?: number
 }
 
+interface SelectedAggregate extends RelatedAggregate {
+  /** Its name in the result. The dot keeps it apart from every column of a model. */
+  readonly alias: string
+}
+
 export let loadsOf: (query: Query<any, any>) => ReadonlyMap<string, Load>
+export let aggregatesOf: (query: Query<any, any>) => ReadonlyMap<string, RelatedAggregate>
+/** The present values of the aggregates by the name of their property, for each `id` whose row exists. */
+export let readAggregates: (
+  query: Query<any, any>,
+  ids: readonly unknown[],
+) => Promise<Map<unknown, ReadonlyMap<string, unknown>>>
 /** Whether the query can leave out a row that it could have found. */
 export let isNarrowed: (query: Query<any, any>) => boolean
 /** The related models of each key, with the conditions, the order and the limit of the query. */
@@ -225,20 +269,34 @@ export class Query<M, R> extends Conditions<M, R> {
   readonly #rows: Rows
   readonly #madeIn: Scope['transaction']
   readonly #loads = new Map<string, Load>()
+  /** By the name of the property. */
+  readonly #aggregates = new Map<string, SelectedAggregate>()
   readonly #order: Expression[] = []
   #startsDescending = false
   #isOrderedById = false
   #limit: number | undefined
 
   static {
-    // Not a member of the class, because its types come from the interface.
-    Object.defineProperty(this.prototype, 'with', {
-      value(this: Query<any, any>, ...args: unknown[]) {
-        this.#with(args)
-        return this
-      },
-    })
+    // Not members of the class, because their types come from the interface.
+    const define = (method: string, run: (query: Query<any, any>, ...args: any[]) => void) =>
+      Object.defineProperty(this.prototype, method, {
+        value(this: Query<any, any>, ...args: unknown[]) {
+          run(this, ...args)
+          return this
+        },
+      })
+    define('with', (query, ...args) => query.#with(args))
+    define('withCount', (query, name, refine) => query.#addAggregate(countOf(query.#model, name, refine)))
+    define('withExists', (query, name) => query.#addAggregate(existenceOf(query.#model, name)))
+    const ofColumn = (aggregate: AggregateFunction) => (query: Query<any, any>, name: string, column: string) =>
+      query.#addAggregate(columnAggregateOf(query.#model, name, aggregate, column))
+    define('withSum', ofColumn('sum'))
+    define('withAvg', ofColumn('avg'))
+    define('withMin', ofColumn('min'))
+    define('withMax', ofColumn('max'))
     loadsOf = (query) => query.#loads
+    aggregatesOf = (query) => query.#aggregates
+    readAggregates = (query, ids) => query.#readAggregates(ids)
     isNarrowed = (query) => query.#limit !== undefined || expressionOf(query) !== undefined
     readFor = (query, declaration, keys) => query.#readFor(declaration, keys)
   }
@@ -287,11 +345,35 @@ export class Query<M, R> extends Conditions<M, R> {
     this.#loads.set(name, { child, hasCallback })
   }
 
-  orderBy(column: keyof R, direction: 'asc' | 'desc' = 'asc'): this {
-    const name = columnName(this.#model, column as string)
+  #addAggregate(added: RelatedAggregate): void {
+    const { property, source, hasCallback } = added
+    const same = this.#aggregates.get(property)
+    if (same === undefined) {
+      if (property in this.#model.prototype || Object.hasOwn(this.#model.columns, property)) {
+        throw new Error(`${this.#model.name} already has "${property}".`)
+      }
+      this.#aggregates.set(property, { ...added, alias: `aggregate.${this.#aggregates.size}` })
+      return
+    }
+
+    if (same.source !== source) {
+      throw new Error(`${property} is asked for twice, from ${same.source} and from ${source}.`)
+    }
+    if (same.hasCallback || hasCallback) {
+      throw new Error(`${property} is asked for twice, and one of the calls has a callback.`)
+    }
+  }
+
+  /** Orders by a column, or by an aggregate that the query already has. A missing aggregate comes last. */
+  orderBy(column: keyof R | keyof AggregatesOf<M>, direction: 'asc' | 'desc' = 'asc'): this {
     checkDirection(direction)
+    const aggregate = this.#aggregates.get(column as string)
+    const sorted =
+      aggregate === undefined
+        ? sql`${sql.id(columnName(this.#model, column as string))} ${sql.raw(direction)}`
+        : sql`${sql.id(aggregate.alias)} ${sql.raw(direction)} nulls last`
     if (this.#order.length === 0) this.#startsDescending = direction === 'desc'
-    this.#order.push(sql`${sql.id(name)} ${sql.raw(direction)}`)
+    this.#order.push(sorted)
     if (column === 'id') this.#isOrderedById = true
     return this
   }
@@ -366,14 +448,14 @@ export class Query<M, R> extends Conditions<M, R> {
 
   async #read({ required, limit, offset = 0 }: Selection): Promise<M[]> {
     const rows = await this.#run(this.#select({ required, limit, offset }))
-    const models = rows.map((row) => modelFrom(this.#model, row))
+    const models = rows.map((row) => this.#modelFrom(row))
     await loadInto(models, this, 'missing')
     return models as M[]
   }
 
   #select({ required, limit, offset }: Selection): Expression {
     const rows = this.#matchingRows(required)
-    const columns = sql`${columnList(this.#model)}`
+    const columns = this.#columns()
     if (this.#declaration !== undefined && limit !== undefined) {
       const part = sql`${parameter(limit)} offset ${parameter(offset)}`
       return firstOf(rows, 0, columns, this.#uniqueOrder(), this.#startsDescending, part)
@@ -386,6 +468,33 @@ export class Query<M, R> extends Conditions<M, R> {
       ${isOrdered ? sql`order by ${order}` : sql``}
       ${limitedTo(limit)} offset ${parameter(offset)}
     `
+  }
+
+  #columns(): Expression {
+    return sql.join([columnList(this.#model), ...this.#aggregateColumns()])
+  }
+
+  #aggregateColumns(): Expression[] {
+    return [...this.#aggregates.values()].map(({ expression, alias }) => sql`${expression} as ${sql.id(alias)}`)
+  }
+
+  #modelFrom(row: Record<string, unknown>): Record<string, unknown> {
+    const model = modelFrom(this.#model, row)
+    for (const { property, alias, source, read } of this.#aggregates.values()) {
+      setAggregate(model, property, read(row[alias]), source)
+    }
+    return model
+  }
+
+  async #readAggregates(ids: readonly unknown[]): Promise<Map<unknown, ReadonlyMap<string, unknown>>> {
+    const rows = await this.#run(sql`
+      select id, ${sql.join(this.#aggregateColumns())} from ${tableAt(this.#model, 0)}
+      where id = any(${parameter(ids)})
+    `)
+    const aggregates = [...this.#aggregates.values()]
+    const valuesOf = (row: Record<string, unknown>) =>
+      new Map(aggregates.map(({ property, alias, read }) => [property, read(row[alias])]))
+    return new Map(rows.map((row) => [readInteger(row.id, `${this.#model.name}.id`), valuesOf(row)]))
   }
 
   /** Postgres can give rows without an order, or with equal values, in another order each time. */
@@ -409,7 +518,7 @@ export class Query<M, R> extends Conditions<M, R> {
       const value = readInteger(row[OWNER_KEY], OWNER_KEY)
       return isPlain ? value : keys[value - 1]
     })
-    return new Map([...rowsByKey].map(([key, rows]) => [key, rows.map((row) => modelFrom(this.#model, row))]))
+    return new Map([...rowsByKey].map(([key, rows]) => [key, rows.map((row) => this.#modelFrom(row))]))
   }
 
   /** The key of each row comes back as `owner.key`. */
@@ -417,7 +526,7 @@ export class Query<M, R> extends Conditions<M, R> {
     const isWanted = (key: Expression) => sql`${key} = any(${parameter(keys)})`
     const rows = matching(rowsOf(declaration, 0, { many: isWanted }), this)
     return sql`
-      select ${keyColumn(declaration, 0)} as ${sql.id(OWNER_KEY)}, ${columnList(this.#model)}
+      select ${keyColumn(declaration, 0)} as ${sql.id(OWNER_KEY)}, ${this.#columns()}
       from ${rows.from} ${whereAll(conditionsOf(rows))} order by ${this.#uniqueOrder()}
     `
   }
@@ -431,7 +540,7 @@ export class Query<M, R> extends Conditions<M, R> {
     const noKeys = sql`array(select ${keyColumn(declaration, 0)} from ${tableAt(declaration.related, 0)} limit 0)`
     const list = isText ? sql`${noKeys} || ${parameter(keys)}` : sql`${parameter(keys)}::bigint[]`
     const rows = matching(rowsOf(declaration, 0, { one: sql`o.key` }), this)
-    const columns = sql`${columnList(this.#model)}`
+    const columns = this.#columns()
     const order = this.#uniqueOrder()
     const rowsOfKey =
       this.#limit === undefined
