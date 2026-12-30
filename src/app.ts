@@ -175,8 +175,10 @@ function withDeadline(system: System, route: Route, deadline: Deadline, answer: 
     const expired = new HttpError(503)
     const { promise: isOver, reject } = Promise.withResolvers<never>()
     deadline.timer = setTimeout(() => {
-      system.log(`${route.method} ${route.path} took longer than ${route.timeLimit} ms.`)
+      // Abort first. `log` is code of the application: a query that it starts must be refused, not cancelled, because
+      // a cancelled query ends the transaction around the request.
       deadline.controller.abort(expired)
+      system.log(`${route.method} ${route.path} took longer than ${route.timeLimit} ms.`)
       reject(expired)
     }, route.timeLimit)
     return Promise.race([answer(request), isOver])

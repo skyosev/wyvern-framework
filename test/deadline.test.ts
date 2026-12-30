@@ -237,3 +237,77 @@ test('answers in time when Postgres refuses the connection for the cancel', asyn
 
   assert.deepEqual(await names(), [])
 })
+
+test('names the cancelled query that ended a transaction', async () => {
+  const { app } = appWith(async () => {
+    await db.sql`select pg_sleep(3)`
+    return new Response('ok')
+  })
+
+  const outer = runInScope({ app }, () =>
+    db.transaction(async () => {
+      await put('a')
+      assert.equal((await send(app, '/')).status, 503)
+    }),
+  )
+  const error = await errorOf(outer)
+
+  assert.equal(error.message, 'A query in this transaction failed, so Postgres saves none of its writes.')
+  assert.equal(error.cause.status, 503)
+  assert.deepEqual(await names(), [])
+})
+
+test('commits around a request that lost its own transaction', async () => {
+  const { app } = appWith(async () => {
+    await db.transaction(() => db.sql`select pg_sleep(3)`)
+    return new Response('ok')
+  })
+
+  await runInScope({ app }, () =>
+    db.transaction(async () => {
+      await put('a')
+      assert.equal((await send(app, '/')).status, 503)
+    }),
+  )
+
+  assert.deepEqual(await names(), ['a'])
+})
+
+test('commits when a query gave up before it started', async () => {
+  const { app } = appWith(async () => {
+    await put('b')
+    return new Response('ok')
+  })
+
+  await runInScope({ app }, () =>
+    db.transaction(async () => {
+      await put('a')
+      const sleep = db.sql`select pg_sleep(0.3)`
+      assert.equal((await send(app, '/')).status, 503)
+      await sleep
+    }),
+  )
+
+  assert.deepEqual(await names(), ['a'])
+})
+
+test('commits when the log of a timeout tries a query', async () => {
+  const { app } = appWith(async () => {
+    await wait(300)
+    return new Response('ok')
+  })
+  let audit: Promise<Error> | undefined
+  app.system.log = () => {
+    audit = errorOf(put('audit'))
+  }
+
+  await runInScope({ app }, () =>
+    db.transaction(async () => {
+      await put('a')
+      assert.equal((await send(app, '/')).status, 503)
+    }),
+  )
+
+  assert.equal((await audit)?.message, 'Service Unavailable')
+  assert.deepEqual(await names(), ['a'])
+})

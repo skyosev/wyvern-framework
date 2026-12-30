@@ -54,7 +54,10 @@ export class Database {
     try {
       if (transaction.isForTest) return await inSavepoint(transaction.handle, runOn)
       return await runOn(transaction.handle).catch((error) => {
-        if (error instanceof pg.DatabaseError) transaction.failure ??= error
+        // With `ignore query`, the statement runs to its end and the transaction stays whole.
+        const wasCancelled =
+          this.#abortStrategy === 'cancel query' && signal?.aborted === true && error === signal.reason
+        if (error instanceof pg.DatabaseError || wasCancelled) transaction.failure ??= error
         throw error
       })
     } finally {

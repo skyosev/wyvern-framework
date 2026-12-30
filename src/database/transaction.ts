@@ -14,7 +14,10 @@ export class Transaction {
   /** Each query directly in a transaction for tests has a savepoint, so one that fails does not break the others. */
   readonly isForTest: boolean
   hasEnded = false
-  /** The first error that Postgres gave to a query of this transaction. After it, Postgres saves none of the writes. */
+  /**
+   * The first error of a query that broke this transaction, from Postgres or from the signal that cancelled the query.
+   * After it, Postgres saves none of the writes.
+   */
   failure: unknown
   readonly #log: System['log']
   /** Set while somebody holds the transaction or waits for it. */
