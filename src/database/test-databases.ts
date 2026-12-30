@@ -168,6 +168,7 @@ async function listDatabases(client: pg.Client): Promise<{ name: string; comment
 
 function missingTemplate({ system }: App): CommandError {
   // Node gives no file when it runs all of them in one process.
-  const file = relative(system.root, process.argv[1] ?? system.root)
-  return new CommandError(`The test databases are not prepared. Run: npm test -- ${file}`)
+  const file = process.argv[1]
+  const command = file === undefined ? 'npm test' : `npm test -- ${relative(system.root, file)}`
+  return new CommandError(`The test databases are not prepared. Run: ${command}`)
 }

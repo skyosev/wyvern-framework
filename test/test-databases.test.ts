@@ -438,6 +438,15 @@ test('names the command when the template is missing', async () => {
   assert.ok(stdout.includes('npm test -- tests/a.test.ts'), stdout)
 })
 
+test('names no file when Node runs all files in one process', async () => {
+  const { folder } = await project()
+
+  const { status, stdout } = await runNode(folder, ['--test', '--test-force-exit', '--test-isolation=none'])
+
+  assert.equal(status, 1)
+  assert.match(stdout, /Run: npm test$/m)
+})
+
 test('leaves a database alone that it did not make', async () => {
   const { client, name, folder } = await project()
   await makeDatabase(client, { name: `${name}_test_1`, hasPost: true })
