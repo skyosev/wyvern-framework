@@ -368,10 +368,6 @@ test('reads only rows with the fixed values', async () => {
     get drafts() {
       return this.hasMany(Post, 'userId', { where: { publishedAt: null } })
     }
-
-    get unclear() {
-      return (this as any).hasMany(Post, 'userId', { where: { publishedAt: undefined } })
-    }
   }
 
   await inCommand(app, async () => {
@@ -380,9 +376,13 @@ test('reads only rows with the fixed values', async () => {
     const video = await Video.create({ name: 'Video', userId: 1 })
     assert.equal(post.id, video.id)
 
-    const onPost = await addComment({ commentableType: 'post' })
-    assert.deepEqual(await Video.query().whereHas('comments').get(), [])
     const onVideo = await addComment({ commentableType: 'video' })
+    assert.deepEqual(await Post.query().whereHas('comments').get(), [])
+    assert.deepEqual(idsOf(await Video.query().whereHas('comments').get()), [video.id])
+    const onPost = await addComment({ commentableType: 'post' })
+    assert.deepEqual(idsOf(await Post.query().whereHas('comments').get()), [post.id])
+    const otherVideo = await Video.create({ name: 'Other', userId: 1 })
+    await addComment({ commentableType: 'post', commentableId: otherVideo.id })
     assert.deepEqual(idsOf(await Video.query().whereHas('comments').get()), [video.id])
 
     assert.deepEqual(idsOf((await Post.query().with('comments').firstOrFail()).comments.value), [onPost.id])
@@ -395,8 +395,49 @@ test('reads only rows with the fixed values', async () => {
     const draft = await addPost({ publishedAt: null })
     const author = await Author.query().with('drafts').firstOrFail()
     assert.deepEqual(idsOf(author.drafts.value), [draft.id])
-    await assert.rejects(author.unclear.get(), /Post\.publishedAt .*undefined/)
-    assert.throws(() => author.unclear.query(), /Post\.publishedAt .*undefined/)
+  })
+})
+
+test('refuses a fixed value that is undefined', async () => {
+  class Author extends model('users', { id: id() }) {
+    get unclear() {
+      return (this as any).hasMany(Post, 'userId', { where: { votes: undefined } })
+    }
+  }
+
+  await inCommand(app, async () => {
+    await addUser()
+    const author = await Author.findOrFail(1)
+    const refused = { message: 'Post.votes cannot be undefined as a fixed value of a relationship.' }
+
+    await assert.rejects(author.unclear.create({ title: 'a', body: 'b' }), refused)
+    assert.equal(await Post.query().count(), 0)
+    assert.throws(() => Author.query().with('unclear' as any), refused)
+    assert.throws(() => Author.query().whereHas('unclear' as any), refused)
+    await assert.rejects(author.unclear.get(), refused)
+    assert.throws(() => author.unclear.query(), refused)
+  })
+})
+
+test('takes the options of a hasOne', async () => {
+  class Member extends model('users', { id: id(), email: string() }) {
+    get greeting() {
+      return this.hasOne(Post, 'title', { ownKey: 'email', where: { body: 'Hello' } })
+    }
+  }
+
+  await inCommand(app, async () => {
+    await addUser({ email: 'a@x' })
+    await addPost({ title: 'a@x', body: 'Other' })
+    const member = await Member.findOrFail(1)
+    assert.equal(await member.greeting.get(), null)
+
+    const created = await member.greeting.create({ userId: 9 })
+
+    assert.deepEqual([created.title, created.body], ['a@x', 'Hello'])
+    assert.equal((await member.greeting.get())?.id, created.id)
+    const loaded = await Member.query().with('greeting').firstOrFail()
+    assert.equal(loaded.greeting.value?.id, created.id)
   })
 })
 

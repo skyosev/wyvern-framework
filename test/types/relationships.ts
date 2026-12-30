@@ -1,4 +1,4 @@
-// Compiled and never run. An unused `@ts-expect-error` is an error itself, so the compiler checks both functions.
+// Compiled and never run. An expected error that does not come is an error too, so the compiler checks both functions.
 import type { Json, Request } from '../../src/index.ts'
 import { Comment, Post, User } from './blog.ts'
 

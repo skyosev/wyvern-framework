@@ -119,11 +119,18 @@ export async function runningSleeps(client: pg.Client): Promise<number> {
 /** The list grows with each statement that any connection of this process sends. */
 export function recordStatements(t: TestContext): string[] {
   const statements: string[] = []
+  watchStatements(t, (text) => statements.push(text))
+  return statements
+}
+
+/** Calls `onStatement` before each statement that any connection of this process sends, until it is restored. */
+export function watchStatements(t: TestContext, onStatement: (text: string, values?: unknown[]) => void) {
   const original = pg.Client.prototype.query as (...args: unknown[]) => unknown
-  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
-    const [statement] = args as [string | { text: string }]
-    statements.push(typeof statement === 'string' ? statement : statement.text)
+  const { mock } = t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+    const [statement, values] = args as [string | { text: string; values?: unknown[] }, unknown[]?]
+    if (typeof statement === 'string') onStatement(statement, values)
+    else onStatement(statement.text, statement.values)
     return original.apply(this, args)
   })
-  return statements
+  return mock
 }

@@ -72,7 +72,13 @@ export type Names<K extends readonly unknown[], Valid> = number extends K['lengt
   ? OneExactNameOf<Valid>[]
   : true extends IsUnion<K> | IsUnion<K['length']>
     ? OneExactNameOf<Valid>[]
-    : { [I in keyof K]: K[I] extends Valid ? One<K[I]> : OneExactNameOf<Valid> }
+    : {
+        [I in keyof K]: K[I] extends Valid
+          ? IsUnion<K[I]> extends true
+            ? OneExactNameOf<Valid>
+            : K[I]
+          : OneExactNameOf<Valid>
+      }
 
 /** The columns that store a key like `V`: numbers with numbers, text with text. */
 export type KeysLike<S, V> = { [K in keyof S]: S[K] extends V ? K : never }[keyof S]

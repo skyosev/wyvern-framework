@@ -56,8 +56,17 @@ export function rowsOf(declaration: Declaration, level: number, match: Match): R
   return matching(rows, conditions)
 }
 
-/** Not in the constructor of a relationship, because an error in a getter does not reach the application as it is. */
-export function checkKeys({ owner, related, ownKey, relatedKey }: Declaration): void {
+/**
+ * The two keys must be stored in the same way, and no fixed value can be missing.
+ * Not in the constructor, because an error in a getter does not reach the application as it is.
+ */
+export function checkKeys({ owner, related, ownKey, relatedKey, fixed }: Declaration): void {
+  // `create` would leave the column out, and the row could then lie outside its own relationship.
+  const missing = Object.keys(fixed).find((name) => fixed[name] === undefined)
+  if (missing !== undefined) {
+    throw new Error(`${related.name}.${missing} cannot be undefined as a fixed value of a relationship.`)
+  }
+
   const own = columnOf(owner, ownKey).kind
   const other = columnOf(related, relatedKey).kind
   if (own === other && KEY_KINDS.includes(own)) return

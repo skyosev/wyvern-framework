@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { mock, test } from 'node:test'
-import pg from 'pg'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
 import { id, integer, model, timestamp } from '../src/index.ts'
-import { databaseApp, inCommand, ownDatabase } from './database.ts'
+import { databaseApp, inCommand, ownDatabase, watchStatements } from './database.ts'
 
 const AUTHORS = 2_000
 const AUTHORS_WITH_ARTICLES = 1_000
@@ -33,20 +33,14 @@ await client.query(`
 `)
 
 /** The plan of the last statement that `run` sends. */
-async function planOf(run: () => Promise<unknown>): Promise<string> {
-  const sent: [string, unknown[]][] = []
-  const original = pg.Client.prototype.query as (...args: unknown[]) => unknown
-  const recorder = mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
-    sent.push(args as [string, unknown[]])
-    return original.apply(this, args)
-  })
-  try {
-    await run()
-  } finally {
-    recorder.mock.restore()
-  }
-  const [text, values] = sent.at(-1)!
-  const { rows } = await client.query(`explain ${text}`, values)
+async function planOf(t: TestContext, run: () => Promise<unknown>): Promise<string> {
+  let last: { text: string; values: unknown[] | undefined } | undefined
+  const watch = watchStatements(t, (text, values) => (last = { text, values }))
+  await run()
+  watch.restore()
+
+  assert.ok(last)
+  const { rows } = await client.query(`explain ${last.text}`, last.values)
   return rows.map((row) => row['QUERY PLAN']).join('\n')
 }
 
@@ -55,7 +49,7 @@ function assertUsesOnlyTheKey(plan: string): void {
   assert.doesNotMatch(plan, /articles_pkey|articles_created_at_index/)
 }
 
-test('does not walk the index of an order for owners without rows', async () => {
+test('does not walk the index of an order for owners without rows', async (t) => {
   await inCommand(app, async () => {
     const withoutArticles = () => Author.query().where('id', '>', 1_900)
     const author = await Author.findOrFail(AUTHORS)
@@ -68,7 +62,7 @@ test('does not walk the index of an order for owners without rows', async () => 
       () => author.articles.query().first(),
     ]
 
-    for (const read of reads) assertUsesOnlyTheKey(await planOf(read))
+    for (const read of reads) assertUsesOnlyTheKey(await planOf(t, read))
   })
 })
 
@@ -79,7 +73,7 @@ test('uses an index on the key and the order', async (t) => {
   await inCommand(app, async () => {
     const author = await Author.findOrFail(1)
 
-    const plan = await planOf(() => author.articles.query().latest().limit(3).get())
+    const plan = await planOf(t, () => author.articles.query().latest().limit(3).get())
 
     assert.match(plan, /articles_author_id_created_at_index/)
     // Only rows with the same time still need an order, by their id.
