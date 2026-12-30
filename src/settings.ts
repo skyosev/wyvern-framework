@@ -57,7 +57,7 @@ export function readSettings(system: System): Settings {
     // The value is left out, because it holds the password.
     throw new Error(
       'DATABASE_URL must be a URL with the name of a database, such as postgres://user:password@127.0.0.1/wyvern. ' +
-        'A character such as # in the password is written in its encoded form, %23.',
+        'A character such as # or @ is written in its encoded form, %23 or %40.',
     )
   }
 
@@ -76,6 +76,8 @@ export function readSettings(system: System): Settings {
 
 function namesPostgresDatabase(url: string): boolean {
   if (!/^postgres(ql)?:\/\//.test(url)) return false
+  // A ? or # in a password can cut it off before its @, and the name of the database then holds a part of it.
+  if (/[?#].*@/s.test(url)) return false
   try {
     const { database } = parseIntoClientConfig(url)
     // A / in the password ends the host early, and the name then holds the rest of the password, up to and past the @.
