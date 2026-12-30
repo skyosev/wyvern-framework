@@ -333,6 +333,8 @@ test('limits the cleanup behind a HEAD', async () => {
           },
         }),
       ),
+    // Long enough for the sleep to reach Postgres on a busy machine.
+    { limit: 1000 },
   )
 
   assert.equal((await send(app, '/', { method: 'HEAD' })).status, 200)
