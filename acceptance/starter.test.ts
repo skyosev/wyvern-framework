@@ -182,6 +182,18 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
     }
     await mustRun(copy, 'npm', ['run', 'types:check'])
 
+    // A package that publishes its models emits their declarations, so the compiler needs a name for each type in them.
+    // They go outside the copy, because the type checks below compile every `.ts` file in it.
+    const declarations = join(copy, '../declarations')
+    const emit = ['--noEmit', 'false', '--declaration', '--emitDeclarationOnly', '--outDir', declarations]
+    await mustRun(copy, 'npm', ['exec', '--', 'tsc', '-p', 'tsconfig.server.json', ...emit])
+    assert.ok(existsSync(join(declarations, 'app/types/post.d.ts')))
+    const published = globSync('**/*.d.ts', { cwd: declarations })
+    assert.deepEqual(
+      published.filter((file) => readFileSync(join(declarations, file), 'utf8').includes('kysely')),
+      [],
+    )
+
     // An application may check the declarations of its packages too. Other packages can have errors of their own there.
     const libraryCheck = ['exec', '--', 'tsc', '-p', 'tsconfig.server.json', '--skipLibCheck', 'false']
     const { status, output: libraryErrors } = await runIn(copy, 'npm', libraryCheck)

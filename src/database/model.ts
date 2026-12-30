@@ -141,7 +141,7 @@ class Model<C extends Columns> {
   }
 }
 
-interface ModelStatics<C extends Columns> {
+export interface ModelStatics<C extends Columns> {
   new (token: typeof FROM_DATABASE): Row<C> & Model<C>
   readonly table: string
   readonly columns: C
