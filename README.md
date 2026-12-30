@@ -173,7 +173,7 @@ class Comment extends model('comments', {
 
 Models have methods, so a column cannot be called `constructor`, `update`, `delete`, `load`, `loadMissing`, `only`, `toJSON`, `belongsTo`, `hasOne`, `hasMany`, `belongsToMany` or `morphTo`.
 
-A getter must be the same for every row. `with`, `load`, `through`, the filters and the counts read it once for all rows, without a row, so a getter that reads a column of its row, such as `this.id`, throws there. On one model, its `get()` and `query()` still work. Put a condition that depends on the row into `query()`, such as `post.comments.query().where('id', '!=', post.id)`. Put a value that is the same for all rows into the callback of `with`.
+A getter must be the same for every row. `with`, `load`, `through`, the filters and the counts read it once for all rows, without a row, so a getter that reads a column of its row, such as `this.id`, throws there. On one model, its `get()` and `query()` still work. Put a condition that depends on the row into `query()`, such as `user.posts.query().where('id', '!=', post.id)`. Put a value that is the same for all rows into the callback of `with`.
 
 ### Load
 
