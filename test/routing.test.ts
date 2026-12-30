@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
 import type { Middleware } from '../src/middleware.ts'
 import { redirect } from '../src/redirect.ts'
 import type { Handler, Router } from '../src/routing.ts'
@@ -124,14 +125,16 @@ test('answers HEAD from the GET route', async () => {
 test('sends no body for HEAD', async () => {
   let cancelled = false
   let clone: Response | undefined
-  const { app } = makeApp({
+  const { app, logs } = makeApp({
     web(route) {
       route.get('/stream', () => new Response(new ReadableStream({ cancel: () => void (cancelled = true) })))
-      route.get('/cloned', () => {
-        const response = new Response(new ReadableStream())
-        clone = response.clone()
-        return response
-      })
+      route
+        .get('/cloned', () => {
+          const response = new Response(new ReadableStream())
+          clone = response.clone()
+          return response
+        })
+        .timeout(20)
     },
   })
 
@@ -145,6 +148,8 @@ test('sends no body for HEAD', async () => {
   assert.equal(cancelled, true)
 
   assert.equal((await send(app, '/cloned', { method: 'HEAD' })).status, 200)
+  await wait(60)
+  assert.deepEqual(logs, [])
   assert.ok(clone)
 })
 

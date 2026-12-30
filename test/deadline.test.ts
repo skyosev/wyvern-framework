@@ -311,3 +311,22 @@ test('commits when the log of a timeout tries a query', async () => {
   assert.equal((await audit)?.message, 'Service Unavailable')
   assert.deepEqual(await names(), ['a'])
 })
+
+test('limits the cleanup behind a HEAD', async () => {
+  const { app, messages } = appWith(
+    () =>
+      new Response(
+        new ReadableStream({
+          async cancel() {
+            await db.sql`select pg_sleep(3)`
+          },
+        }),
+      ),
+  )
+
+  assert.equal((await send(app, '/', { method: 'HEAD' })).status, 200)
+  await eventually(async () => !(await hasNoSleep()))
+  await eventually(hasNoSleep, 1500)
+
+  assert.deepEqual(messages(), [])
+})

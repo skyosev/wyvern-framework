@@ -43,6 +43,8 @@ export interface App {
 interface Deadline {
   readonly controller: AbortController
   timer: NodeJS.Timeout | undefined
+  /** Set when the answer is out and the timer only limits the cleanup of the body, as after a `HEAD` request. */
+  isAnswered: boolean
 }
 
 export function createApp(
@@ -79,7 +81,7 @@ export function createApp(
     migrations,
     seed,
     async handle(raw, connection = {}) {
-      const deadline: Deadline = { controller: new AbortController(), timer: undefined }
+      const deadline: Deadline = { controller: new AbortController(), timer: undefined, isAnswered: false }
       const scope = openScope({ app, signal: deadline.controller.signal })
       const request = new Request(raw, scope.signal as AbortSignal)
       scope.request = request
@@ -87,7 +89,9 @@ export function createApp(
       const answer = pipeline(app, globalMiddleware, (current) => dispatch(current, deadline))
 
       const response = closeAfterBody(scope, deadline, await scopes.run(scope, () => answer(request)))
-      return raw.method === 'HEAD' ? withoutBody(response) : response
+      if (raw.method !== 'HEAD') return response
+      deadline.isAnswered = true
+      return withoutBody(response)
     },
   }
   return app
@@ -178,7 +182,7 @@ function withDeadline(system: System, route: Route, deadline: Deadline, answer: 
       // Abort first. `log` is code of the application: a query that it starts must be refused, not cancelled, because
       // a cancelled query ends the transaction around the request.
       deadline.controller.abort(expired)
-      system.log(`${route.method} ${route.path} took longer than ${route.timeLimit} ms.`)
+      if (!deadline.isAnswered) system.log(`${route.method} ${route.path} took longer than ${route.timeLimit} ms.`)
       reject(expired)
     }, route.timeLimit)
     return Promise.race([answer(request), isOver])
