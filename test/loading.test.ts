@@ -137,6 +137,27 @@ test('refuses another query from a callback', async () => {
   })
 })
 
+test('needs a callback for one kind of model', async () => {
+  await inCommand(app, async () => {
+    const uses: Record<string, unknown[]> = {
+      with: [],
+      withCount: [],
+      whereHas: [],
+      whereDoesntHave: [],
+      whereCount: ['>', 1],
+    }
+
+    for (const [method, rest] of Object.entries(uses)) {
+      for (const wrong of [{ post: (posts: unknown) => posts }, null]) {
+        assert.throws(() => (Post.query() as any)[method]('user', ...rest, wrong), {
+          name: 'TypeError',
+          message: 'Post.user has one kind of model, so it takes one callback.',
+        })
+      }
+    }
+  })
+})
+
 test('refuses to run the query of a callback', async (t) => {
   await inCommand(app, async () => {
     await addPost()

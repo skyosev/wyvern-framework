@@ -313,16 +313,42 @@ export function refuseSetValues(
 /** A relationship leads to one model, or to one of several kinds. */
 type Parts = { declaration: Declaration; morph?: undefined } | { declaration?: undefined; morph: Morph }
 
-export function declarationOf(model: ModelDefinition, name: string): Parts {
+/** `refine` is what the caller got to narrow the relationship or to load more: a callback, or one for each kind. */
+export function declarationOf(model: ModelDefinition, name: string, refine?: unknown): Parts {
   const missing = `${model.name} has no relationship "${name}".`
-  return partsFrom(model, (blank) => blank[name], `The getter "${name}"`, missing)
+  const parts = partsFrom(model, (blank) => blank[name], `The getter "${name}"`, missing)
+  if (refine === undefined) return parts
+  if (parts.morph === undefined) checkCallback(model, name, refine)
+  else checkCallbacks(model, name, refine)
+  return parts
+}
+
+function checkCallback(model: ModelDefinition, name: string, refine: unknown): void {
+  if (refine === undefined || typeof refine === 'function') return
+  throw new TypeError(`${model.name}.${name} has one kind of model, so it takes one callback.`)
+}
+
+function checkCallbacks(model: ModelDefinition, name: string, refine: unknown): void {
+  const isObject = typeof refine === 'object' && refine !== null
+  if (isObject && Object.values(refine).every((each) => each === undefined || typeof each === 'function')) return
+  throw new TypeError(
+    `${model.name}.${name} has several kinds of models, so it takes an object with a callback for each kind.`,
+  )
 }
 
 /** For a `method` whose result makes sense only for one related model. */
-export function singleDeclarationOf(model: ModelDefinition, name: string, method: string): Declaration {
+export function singleDeclarationOf(
+  model: ModelDefinition,
+  name: string,
+  method: string,
+  refine?: unknown,
+): Declaration {
   const { declaration } = declarationOf(model, name)
-  if (declaration !== undefined) return declaration
-  throw new Error(`${model.name}.${name} has several kinds of models, so ${method} cannot take it.`)
+  if (declaration === undefined) {
+    throw new Error(`${model.name}.${name} has several kinds of models, so ${method} cannot take it.`)
+  }
+  checkCallback(model, name, refine)
+  return declaration
 }
 
 function partsThrough(model: ModelDefinition, next: (model: any) => unknown): Parts {

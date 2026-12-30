@@ -34,7 +34,7 @@ export function countOf(
   return {
     property,
     source: name,
-    expression: relatedValue(sql`count(*)`, singleDeclarationOf(model, name, 'withCount'), 0, refine),
+    expression: relatedValue(sql`count(*)`, singleDeclarationOf(model, name, 'withCount', refine), 0, refine),
     hasCallback: refine !== undefined,
     read: (value) => readInteger(value, `${model.name}.${property}`),
   }

@@ -125,7 +125,7 @@ export class Conditions<M, R> {
   whereHas<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
   whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
   whereHas(name: PropertyKey, condition?: any): this {
-    const { declaration, morph } = declarationOf(this.#target.model, name as string)
+    const { declaration, morph } = declarationOf(this.#target.model, name as string, condition)
     if (morph !== undefined) return this.#add('and', parentExists(morph, name as string, this.#level, condition))
     return this.#add('and', relatedExists(declaration, this.#level, condition))
   }
@@ -134,7 +134,7 @@ export class Conditions<M, R> {
   whereDoesntHave<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
   whereDoesntHave<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
   whereDoesntHave(name: PropertyKey, condition?: any): this {
-    const { declaration, morph } = declarationOf(this.#target.model, name as string)
+    const { declaration, morph } = declarationOf(this.#target.model, name as string, condition)
     if (morph !== undefined) {
       // The existence is null when the type column is. With `not`, neither filter would find such a row.
       return this.#add('and', sql`${parentExists(morph, name as string, this.#level, condition)} is not true`)
@@ -153,7 +153,7 @@ export class Conditions<M, R> {
       throw new Error(`whereCount does not know the operator "${operator}".`)
     }
     assertSize('whereCount', count, 0)
-    const declaration = singleDeclarationOf(this.#target.model, name as string, 'whereCount')
+    const declaration = singleDeclarationOf(this.#target.model, name as string, 'whereCount', refine)
     const found = relatedValue(sql`count(*)`, declaration, this.#level, refine)
     return this.#add('and', sql`${found} ${sql.raw(operator)} ${parameter(count)}`)
   }
@@ -381,7 +381,7 @@ export class Query<M, R> extends Conditions<M, R> {
       throw new Error(`with('${name}') is called twice, and one of the calls has a callback.`)
     }
 
-    const { declaration, morph } = declarationOf(this.#model, name)
+    const { declaration, morph } = declarationOf(this.#model, name, refine)
     if (morph === undefined) {
       checkDeclaration(declaration)
       this.#loads.set(name, { child: childFor(name, declaration, refine), hasCallback })

@@ -299,7 +299,10 @@ await Comment.query().whereHas('commentable', { post: (posts) => posts.where('ti
 ```
 
 - The value is `null` when the parent is gone.
+- The type column holds the names from the object, such as `post`. Any other name throws when the parent is read, also a class name such as `App\Models\Post` from a Laravel database.
 - While `commentable` is loaded, `update` cannot change `commentableType`. Read the comment again without it.
+- A `load` of `commentable` throws when an `update` changes `commentableType` at the same time.
+- The counts such as `withCount`, `whereCount`, `through` and `query()` do not take such a relationship.
 - `whereDoesntHave` finds everything that `whereHas` leaves out. With `{ post: ... }`, these are also the comments on videos.
 - Give the two columns an index: `table.index(['commentable_type', 'commentable_id'])`.
 - For tags that posts and videos share, use `belongsToMany` with `where: { taggableType: 'post' }`. The unique index then covers the tag, the type and the id.

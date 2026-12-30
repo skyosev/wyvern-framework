@@ -74,26 +74,34 @@ function keptFor(model: object): Sent {
   return known
 }
 
-/** For each model, the names of the columns that each running `update` changes. */
-const changing = new WeakMap<object, Set<readonly string[]>>()
+/** For each model, the values that each running `update` gives it. */
+const updating = new WeakMap<object, Set<object>>()
 
-/** Knows which columns an `update` of the model changes at this moment. `run` also puts the values into the model. */
-export async function whileChanging<T>(
-  model: object,
-  names: readonly string[],
-  run: () => Promise<T>,
-): Promise<T> {
-  const updates = changing.get(model) ?? new Set()
-  changing.set(model, updates.add(names))
+/** Knows what an `update` of the model writes at this moment. `run` also puts the values into the model. */
+export async function whileChanging(model: object, values: object, run: () => Promise<void>): Promise<void> {
+  const updates = updating.get(model) ?? new Set()
+  // A copy, because the caller can use one object for two updates, or change it.
+  const written = { ...values }
+  updating.set(model, updates.add(written))
   try {
-    return await run()
+    await run()
   } finally {
-    updates.delete(names)
+    updates.delete(written)
   }
 }
 
+/** Whether `values` give the column another value than the model has now. `undefined` counts as left out. */
+export function changesColumn(model: object, values: object, name: string): boolean {
+  const value = (values as StoredModel)[name]
+  return value !== undefined && value !== (model as StoredModel)[name]
+}
+
+/**
+ * Compares with the present value and not with the one from the start of the update: when two updates overlap, the
+ * second one can give the model back a value that the first one has changed.
+ */
 function isChanging(model: object, name: string): boolean {
-  return [...(changing.get(model) ?? [])].some((names) => names.includes(name))
+  return [...(updating.get(model) ?? [])].some((values) => changesColumn(model, values, name))
 }
 
 /**

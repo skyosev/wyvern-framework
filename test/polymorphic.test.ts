@@ -12,6 +12,7 @@ import { Comment, Image, Post, Tag, taggables, User, Video } from './types/blog.
 
 const LIMIT = { timeout: 10_000 }
 const CHANGED_WHILE_LOADING = { message: 'Comment.commentable cannot be loaded while commentableType changes.' }
+const OWNER_CHANGED_WHILE_LOADING = 'Image.owner cannot be loaded while ownerType changes.'
 
 class LabelledVideo extends Video {
   get labels() {
@@ -368,7 +369,10 @@ test('refuses to load before the change of the type ends', LIMIT, async (t) => {
     await addCommentsOnEachKind()
     const comment = await Comment.findOrFail(1)
     const release = await holdLocks(t, 'select 1 from comments where id = 1 for update')
-    const updated = comment.update({ commentableType: 'video' })
+    const values: { commentableType: 'post' | 'video' } = { commentableType: 'video' }
+    const updated = comment.update(values)
+    // The update has begun, so this does not count any more.
+    values.commentableType = 'post'
     // The test looks at the result only after the commit.
     updated.catch(() => {})
     await untilWaiting(client, /update "comments"/)
@@ -428,7 +432,7 @@ test('refuses to load a missing parent while the type changes', LIMIT, async (t)
       () => empty.update({ ownerType: 'user' }),
     )
 
-    assert.equal(other.message, 'Image.owner cannot be loaded while ownerType changes.')
+    assert.equal(other.message, OWNER_CHANGED_WHILE_LOADING)
     for (const image of [empty, onPost]) assert.equal(Object.hasOwn(image, 'owner'), false)
   })
 })
@@ -442,15 +446,70 @@ test('refuses to load until the model has its new type', LIMIT, async (t) => {
     await isAnswered
 
     release()
-    const loads: Promise<unknown>[] = []
+    const loads: Promise<string | undefined>[] = []
     for (let step = 0; step < 200; step++) {
-      loads.push(image.load((i) => i.with('owner')).catch(() => {}))
+      loads.push(image.load((i) => i.with('owner')).then(() => undefined, ({ message }) => message))
       await null
     }
     await updated
-    await Promise.all(loads)
+    const errors = await Promise.all(loads)
 
+    assert.ok(errors.includes(OWNER_CHANGED_WHILE_LOADING))
     assert.equal(image.ownerType, 'post')
+    // One of the loads can have succeeded after the update, so this one takes what is there.
+    const loaded = await image.loadMissing((i) => i.with('owner'))
+    assert.equal(loaded.owner.value, null)
+  })
+})
+
+test('refuses to load while the second of two updates changes the type back', LIMIT, async (t) => {
+  await inCommand(app, async () => {
+    await addUser()
+    await addPost()
+    const image = await addImage({ ownerType: 'post', ownerId: 1 })
+    const release = await holdLocks(t, 'select 1 from images where id = 1 for update')
+    const second = holdAnswer(t, '"url" = ')
+
+    const changed = image.update({ ownerType: 'user' })
+    await untilWaiting(client, /update "images"/)
+    // At this moment the model still has the type that the update gives.
+    const changedBack = image.update({ ownerType: 'post', url: 'b.png' })
+    await untilWaiting(client, /update "images"/, 2)
+    await release()
+    await changed
+    await second.isAnswered
+    assert.equal(image.ownerType, 'user')
+    const load = await image.load((i) => i.with('owner')).then(() => 'loaded', ({ message }) => message)
+    second.release()
+    await changedBack
+
+    const { rows } = await client.query('select owner_type from images')
+    assert.deepEqual(
+      { load, row: rows[0].owner_type, model: image.ownerType },
+      { load: OWNER_CHANGED_WHILE_LOADING, row: 'post', model: 'post' },
+    )
+    const loaded = await image.load((i) => i.with('owner'))
+    assert.ok(loaded.owner.value instanceof Post)
+  })
+})
+
+test('refuses to change the type of a loaded parent while another update runs', LIMIT, async (t) => {
+  await inCommand(app, async () => {
+    await addPost()
+    await addImage({ ownerType: 'post', ownerId: 1 })
+    const image = await Image.query().with('owner').firstOrFail()
+    const release = await holdLocks(t, 'select 1 from images where id = 1 for update')
+    const running = image.update({ ownerType: 'post', url: 'b.png' })
+    await untilWaiting(client, /update "images"/)
+
+    await assert.rejects(image.update({ ownerType: 'user' }), {
+      message: 'Image.ownerType cannot change while owner is loaded. Read the model again without it.',
+    })
+
+    await release()
+    await running
+    assert.deepEqual([image.ownerType, image.url], ['post', 'b.png'])
+    assert.ok(image.owner.value instanceof Post)
   })
 })
 
@@ -554,11 +613,26 @@ test('refuses an empty choice', async () => {
   })
 })
 
+test('needs an object with a callback for each kind', async () => {
+  await inCommand(app, async () => {
+    for (const method of ['with', 'whereHas', 'whereDoesntHave']) {
+      const choose = (kinds: unknown) => (Comment.query() as any)[method]('commentable', kinds)
+      const refused = {
+        name: 'TypeError',
+        message:
+          'Comment.commentable has several kinds of models, so it takes an object with a callback for each kind.',
+      }
+
+      for (const wrong of [(posts: unknown) => posts, null, { post: {} }]) assert.throws(() => choose(wrong), refused)
+    }
+  })
+})
+
 test('cannot be counted', async () => {
   await inCommand(app, async () => {
     const user = await addUser()
     const uses: Record<string, unknown[]> = {
-      withCount: [],
+      withCount: [(comments: unknown) => comments],
       withExists: [],
       withSum: ['votes'],
       withAvg: ['votes'],

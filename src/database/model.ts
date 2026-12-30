@@ -5,7 +5,7 @@ import type { Column, Columns, Described, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
 import type { JoinRow, JoinTable, SentJoin } from './join-tables.ts'
-import { loadInto, sentWith, whileChanging } from './loading.ts'
+import { changesColumn, loadInto, sentWith, whileChanging } from './loading.ts'
 import { loadedMorphs, MorphTo } from './morph-to.ts'
 import { Query } from './query.ts'
 import type { Loader, Loads } from './query.ts'
@@ -151,17 +151,15 @@ class Model<C extends Columns> {
     // The type refuses an `id` only in an object that is written in the call.
     if ((values as { id?: unknown }).id !== undefined) throw new Error(`${model.name}.id cannot be changed by update.`)
 
-    const present = this as unknown as Record<string, unknown>
-    const changes = Object.entries(values).filter(([name, value]) => value !== undefined && value !== present[name])
-    const changed = changes.map(([name]) => name)
     for (const [name, { typeKey }] of loadedMorphs(this)) {
-      if (!changed.includes(typeKey)) continue
+      if (!changesColumn(this, values, typeKey)) continue
       throw new Error(
         `${model.name}.${typeKey} cannot change while ${name} is loaded. Read the model again without it.`,
       )
     }
 
-    await whileChanging(this, changed, async () => {
+    const present = this as unknown as Record<string, unknown>
+    await whileChanging(this, values, async () => {
       const stored = await updateRow(model, present.id, values)
       for (const [, { typeKey, key }] of loadedMorphs(this)) {
         if (stored[typeKey] === present[typeKey]) continue
