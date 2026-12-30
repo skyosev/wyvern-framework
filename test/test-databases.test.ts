@@ -245,6 +245,31 @@ test('shares one database between the suites of a file', async () => {
   assert.equal((await databasesOf(client, name, 'database')).length, 1)
 })
 
+test('says where to put a test that has no database', async () => {
+  const { folder } = await project({
+    'tests/a.test.ts': `
+      import { writeFileSync } from 'node:fs'
+      import { test as nodeTest } from 'node:test'
+      import { setTimeout as wait } from 'node:timers/promises'
+      import { test } from './test.ts'
+      nodeTest('outer', async () => {
+        test('inner', () => writeFileSync('body.txt', ''))
+        // Node cancels an inner test that still runs when the outer one ends.
+        await wait(200)
+      })
+    `,
+  })
+
+  const { status, output } = await runTests(folder, ['tests/a.test.ts'])
+
+  const problem =
+    'This test has no database, because the first test of the file began inside another test. ' +
+    'Put the tests at the top level of the file or in a `describe`.'
+  assert.equal(existsSync(join(folder, 'body.txt')), false, 'The body ran.')
+  assert.equal(status, 1, output)
+  assert.ok(output.includes(problem), output)
+})
+
 test('keeps the client in a hook away from the database of the application', async () => {
   const { url, folder } = await project({
     'tests/a.test.ts': `

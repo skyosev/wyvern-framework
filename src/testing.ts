@@ -63,6 +63,12 @@ export function createTest(app: App, { usesRealDatabase = false }: CreateTestOpt
 
     const [options, run] = rest.length === 1 ? [{}, rest[0]] : rest
     void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, ({ signal }) => {
+      if (hasDatabase && !usesRealDatabase && taken === undefined) {
+        throw new Error(
+          'This test has no database, because the first test of the file began inside another test. ' +
+            'Put the tests at the top level of the file or in a `describe`.',
+        )
+      }
       const database = usesRealDatabase && hasDatabase ? realDatabaseOf(app) : taken?.database
       return runTest(app, database, usesRealDatabase, signal, async () => run({ client: new TestClient(app) }))
     })
