@@ -62,7 +62,8 @@ async function migrate(app: App): Promise<void> {
   if (isProtected(app)) {
     throw new CommandError(
       'migrate cannot run in a test file, because it would change the real database. ' +
-        'The test database already has the tables.',
+        'An ordinary test has the tables already. ' +
+        'For a test with usesRealDatabase, run node main.ts migrate before the tests.',
     )
   }
   await runMigrations(app, connectionOptions(app), console.log)
