@@ -11,7 +11,7 @@ import type { ModelClass, ModelDefinition } from './model.ts'
 import {
   aliasOf,
   checkDirection,
-  checkKeys,
+  checkDeclaration,
   conditionsOf,
   derive,
   firstOf,
@@ -279,7 +279,7 @@ export class Query<M, R> extends Conditions<M, R> {
     }
 
     const declaration = declarationOf(this.#model, name)
-    checkKeys(declaration)
+    checkDeclaration(declaration)
     const child = new Query<any, any>(targetOf(declaration))
     if (refine !== undefined && refine(child) !== child) {
       throw new Error(`The callback of with('${name}') must return the query that it gets.`)
@@ -397,7 +397,7 @@ export class Query<M, R> extends Conditions<M, R> {
     declaration: Declaration,
     keys: readonly unknown[],
   ): Promise<Map<unknown, Record<string, unknown>[]>> {
-    checkKeys(declaration)
+    checkDeclaration(declaration)
     if (keys.length === 0) return new Map()
 
     const isText = columnOf(declaration.owner, declaration.ownKey).kind === 'text'

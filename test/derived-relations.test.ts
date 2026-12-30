@@ -160,7 +160,7 @@ test('goes through a relationship', async () => {
   })
 })
 
-test('works on the rows of the second step after it', async () => {
+test('filters and picks the target of a through', async () => {
   await inCommand(app, async () => {
     const user = await addUser()
     await addPost()
@@ -197,16 +197,15 @@ test('gives each related model once', async () => {
 })
 
 test('picks in the second step for each row of the first', async () => {
-  class Entry extends model('posts', { id: id() }) {
-    get firstComment() {
-      return this.hasOne(Comment, 'commentableId', { where: { commentableType: 'post' } })
-    }
-  }
   class Author extends model('users', { id: id() }) {
-    get firstComments() {
+    get posts() {
       return this.hasMany(Post, 'userId')
-        .through((post) => post.hasOne(Entry, 'id'))
-        .through((entry) => entry.firstComment)
+    }
+
+    get firstComments() {
+      return this.posts.through((post) =>
+        post.hasOne(Comment, 'commentableId', { where: { commentableType: 'post' } }),
+      )
     }
   }
 
@@ -223,6 +222,36 @@ test('picks in the second step for each row of the first', async () => {
     assert.equal(await user.latestComments.query().count(), 2)
     assert.deepEqual(await idsEverywhere(User, 'latestComment', Comment), [[4]])
     assert.deepEqual(await idsEverywhere(Author, 'firstComments', Comment), [[1, 3]])
+  })
+})
+
+test('goes through two relationships in a row', async () => {
+  class Author extends model('users', { id: id() }) {
+    get posts() {
+      return this.hasMany(Post, 'userId')
+    }
+
+    get commenters() {
+      return this.posts.through((post) => post.comments).through((comment) => comment.user)
+    }
+
+    get latestCommenters() {
+      return this.posts
+        .through((post) => post.latestComment)
+        .through((comment) => comment.hasOne(User, 'id', { ownKey: 'userId' }))
+    }
+  }
+
+  await inCommand(app, async () => {
+    for (let n = 0; n < 4; n++) await addUser()
+    for (const userId of [1, 1, 2]) await addPost({ userId })
+    await addComment({ commentableId: 1, userId: 2, createdAt: day(2) })
+    await addComment({ commentableId: 1, userId: 3, createdAt: day(1) })
+    await addComment({ commentableId: 2, userId: 4, createdAt: day(1) })
+    await addComment({ commentableId: 3, userId: 1, createdAt: day(1) })
+
+    assert.deepEqual(await idsEverywhere(Author, 'commenters', User), [[2, 3, 4], [1], [], []])
+    assert.deepEqual(await idsEverywhere(Author, 'latestCommenters', User), [[2, 4], [1], [], []])
   })
 })
 
@@ -285,6 +314,43 @@ test('names a wrong step', async () => {
     })
     const needsRow = () => user.posts.through((post) => (post.title.length > 3 ? post.comments : post.latestComment))
     assert.throws(needsRow, (error: Error) => {
+      assert.equal(
+        error.message,
+        'The callback of through of Post failed without a row, so it cannot be used as a relationship.',
+      )
+      assert.ok(error.cause instanceof TypeError)
+      return true
+    })
+  })
+})
+
+test('names a wrong step of a getter', async () => {
+  class Author extends model('users', { id: id() }) {
+    get posts() {
+      return this.hasMany(Post, 'userId')
+    }
+
+    get titles() {
+      return this.posts.through((post) => post.title as any)
+    }
+
+    get postsOfAnother() {
+      return this.posts.through(() => this.posts)
+    }
+
+    get longPosts() {
+      return this.posts.through((post) => (post.title.length > 3 ? post.comments : post.latestComment))
+    }
+  }
+
+  await inCommand(app, async () => {
+    const withRelation = (name: string) => () => Author.query().with(name as any)
+
+    assert.throws(withRelation('titles'), { message: 'The callback of through gives no relationship of Post.' })
+    assert.throws(withRelation('postsOfAnother'), {
+      message: 'The callback of through of Post must start from the model that it gets.',
+    })
+    assert.throws(withRelation('longPosts'), (error: Error) => {
       assert.equal(
         error.message,
         'The callback of through of Post failed without a row, so it cannot be used as a relationship.',

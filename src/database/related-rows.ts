@@ -111,7 +111,7 @@ export function withoutLastPick(declaration: Declaration): Declaration {
 
 /** The related rows, in a table with the alias of the level. */
 export function rowsOf(declaration: Declaration, level: number, match: Match): Rows {
-  checkKeys(declaration)
+  checkDeclaration(declaration)
   const { related, fixed, steps } = declaration
   const column = keyColumn(declaration, level)
   const all: Rows = {
@@ -190,12 +190,13 @@ function rowsBehind(rows: Rows, model: ModelDefinition, level: number, next: Dec
 }
 
 /**
- * The two keys must be stored in the same way, and no fixed value can be missing.
+ * The two keys must be stored in the same way, and no fixed value can be missing. The same holds for each relationship
+ * that a `through` leads to.
  * Not in the constructor, because an error in a getter does not reach the application as it is.
  */
-export function checkKeys({ owner, related, ownKey, relatedKey, fixed, steps }: Declaration): void {
+export function checkDeclaration({ owner, related, ownKey, relatedKey, fixed, steps }: Declaration): void {
   for (const step of steps) {
-    if (step.kind === 'through') checkKeys(step.next)
+    if (step.kind === 'through') checkDeclaration(step.next)
   }
 
   // `create` would leave the column out, and the row could then lie outside its own relationship.

@@ -2,7 +2,7 @@ import { readOne } from './loading.ts'
 import type { ModelDefinition } from './model.ts'
 import { Query } from './query.ts'
 import type { Conditions } from './query.ts'
-import { checkKeys, derive, targetOf } from './related-rows.ts'
+import { checkDeclaration, derive, targetOf } from './related-rows.ts'
 import type { Declaration, Order } from './related-rows.ts'
 
 // Exist only as types. They stand in exported interfaces and classes, so that a package can publish loaded models.
@@ -174,7 +174,7 @@ export class Writable<T, M, R, V> extends Relation<T, M, R> {
   /** Creates a related row with the key of this model and the fixed values. */
   async create(values: V): Promise<M> {
     const { owner, declaration } = partsOf(this)
-    checkKeys(declaration)
+    checkDeclaration(declaration)
     const { related, ownKey, relatedKey, fixed } = declaration
     // The type refuses these names only in an object that is written in the call.
     const given = values as StoredModel
@@ -204,6 +204,9 @@ function declarationThrough(model: ModelDefinition, next: (model: any) => unknow
   return declarationFrom(model, next, 'The callback of through', missing)
 }
 
+/** Tells an error of the framework from one that the code of a getter throws. */
+class WrongRelationship extends Error {}
+
 /** Reads the relationship without a row, so `read` can fail on the missing columns. */
 function declarationFrom(
   model: ModelDefinition,
@@ -216,16 +219,20 @@ function declarationFrom(
   try {
     found = read(blank)
   } catch (error) {
-    throw new Error(
+    // A getter can have a `through`, whose error already names what is wrong.
+    if (error instanceof WrongRelationship) throw error
+    throw new WrongRelationship(
       `${reader} of ${model.name} failed without a row, so it cannot be used as a relationship.`,
       { cause: error },
     )
   }
-  if (!(found instanceof Relation)) throw new Error(missing)
+  if (!(found instanceof Relation)) throw new WrongRelationship(missing)
 
   const { owner, declaration } = partsOf(found)
   // The keys of a relationship of another model belong to other rows.
-  if (owner !== blank) throw new Error(`${reader} of ${model.name} must start from the model that it gets.`)
+  if (owner !== blank) {
+    throw new WrongRelationship(`${reader} of ${model.name} must start from the model that it gets.`)
+  }
   return declaration
 }
 
