@@ -28,7 +28,11 @@ export interface CreateTestOptions {
   /**
    * The tests run in the database of `DATABASE_URL`: nothing is copied and nothing rolls back. A hook cannot query it,
    * and work that outlives its test cannot start a query there. So a test awaits its writes and cleans up in its own
-   * body. A statement that still runs when the test ends is cancelled, but Postgres can still save its writes.
+   * body. A statement that still runs when the test ends is cancelled, but Postgres can still save its writes. When the
+   * test command is stopped, a statement that Postgres already has can run on, and its writes can still be saved.
+   *
+   * When the test ends, the signal of each request that it sent to its application is aborted, also after a request that
+   * succeeded.
    */
   usesRealDatabase?: boolean
 }
