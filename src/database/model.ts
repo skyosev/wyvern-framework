@@ -4,7 +4,9 @@ import { columnList, columnName, FROM_DATABASE, isHidden, modelFrom, readRow, wr
 import type { Column, Columns, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
+import { loadInto } from './loading.ts'
 import { Query } from './query.ts'
+import type { Loader, Loads } from './query.ts'
 import { derive } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
 import { Relation, Writable } from './relations.ts'
@@ -105,6 +107,24 @@ class Model<C extends Columns> {
   async delete(): Promise<void> {
     const { id } = this as unknown as { id: number }
     await run(sql`delete from ${sql.id(modelOf(this).table)} where id = ${parameter(id)}`)
+  }
+
+  /** Throws for a relationship that is already loaded. When it fails, the model has nothing new. */
+  async load<M extends Model<C>, N extends M>(
+    this: M,
+    refine: (query: Loader<M, Row<C>>) => Loads<N>,
+  ): Promise<N> {
+    await loadModels(modelOf(this), [this], refine, 'load')
+    return this as unknown as N
+  }
+
+  /** Skips what is loaded, at each level. */
+  async loadMissing<M extends Model<C>, N extends M>(
+    this: M,
+    refine: (query: Loader<M, Row<C>>) => Loads<N>,
+  ): Promise<N> {
+    await loadModels(modelOf(this), [this], refine, 'loadMissing')
+    return this as unknown as N
   }
 
   only<const K extends readonly (keyof Visible<C> & keyof Row<C>)[]>(
@@ -249,6 +269,18 @@ export interface ModelStatics<C extends Columns> {
   find<T extends ModelClass>(this: T, id: number): Promise<InstanceType<T> | null>
   findOrFail<T extends ModelClass>(this: T, id: number): Promise<InstanceType<T>>
   create<T extends ModelClass>(this: T, values: Create<C>): Promise<InstanceType<T>>
+  /** Throws for a relationship that is already loaded. When it fails, no model has anything new. */
+  load<T extends ModelClass, M extends InstanceType<T>, N extends M>(
+    this: T,
+    models: readonly M[],
+    refine: (query: Loader<M, Row<C>>) => Loads<N>,
+  ): Promise<N[]>
+  /** Skips what is loaded, at each level. */
+  loadMissing<T extends ModelClass, M extends InstanceType<T>, N extends M>(
+    this: T,
+    models: readonly M[],
+    refine: (query: Loader<M, Row<C>>) => Loads<N>,
+  ): Promise<N[]>
 }
 
 /** A class for the rows of one table. `columns` gives the types, and the names in camelCase. */
@@ -291,11 +323,35 @@ export function model<const C extends Columns & { id: Column<number, any> }>(
       `)
       return modelFrom(definition, created as Record<string, unknown>)
     }
+
+    static async load(models: readonly object[], refine: (query: any) => unknown) {
+      await loadModels(this as unknown as ModelDefinition, models, refine, 'load')
+      return [...models]
+    }
+
+    static async loadMissing(models: readonly object[], refine: (query: any) => unknown) {
+      await loadModels(this as unknown as ModelDefinition, models, refine, 'loadMissing')
+      return [...models]
+    }
   } as unknown as ModelStatics<C>
 }
 
 function modelOf(instance: object): ModelDefinition {
   return instance.constructor as unknown as ModelDefinition
+}
+
+/** The query only collects what to load. It never runs. */
+async function loadModels(
+  model: ModelDefinition,
+  models: readonly object[],
+  refine: (query: any) => unknown,
+  method: 'load' | 'loadMissing',
+): Promise<void> {
+  // `new Query` outside a scope would name `query()` in its error.
+  currentScope(`${model.name}.${method}()`)
+  const query = new Query(model)
+  if (refine(query) !== query) throw new Error(`The callback of ${method} must return the query that it gets.`)
+  await loadInto(models, query, method === 'load' ? 'all' : 'missing')
 }
 
 /** The names and values for the database. `undefined` counts as left out, and a timestamp then gets the time. */

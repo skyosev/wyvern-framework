@@ -67,6 +67,7 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   // a query that starts from a relationship
   await user.posts.query().where('publishedAt', null).latest().paginate()
   user.posts.query().where('votes', 1).orWhere('votes', 2)
+  await request.model(user.posts.query())
   const nested = await request.model(user.posts.query().with('comments'))
   holds<Equal<IsAny<typeof nested.comments.value>, false>>()
 
@@ -86,6 +87,52 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
     .with('user', (u) => (flag ? u.with('posts') : u))
     .firstOrFail()
   maybe.user.value.name
+
+  // a condition on a relationship that picks a row
+  await User.query().whereHas('latestPost', (posts) => posts.where('title', 'a')).get()
+
+  // load into models that were already read
+  const full = await post.load((p) => p.with('user'))
+  holds<Equal<typeof full.user.value.name, string>>()
+  const again = await full.load((p) => p.with('comments'))
+  again.user.value.name
+  again.comments.value
+  const many = await Post.load([full], (p) => p.with('editor'))
+  many[0]!.user.value.name
+  many[0]!.editor.value?.name
+  const missing = await Post.loadMissing([post], (p) => p.with('user', 'editor'))
+  missing[0]!.user.value.name
+  missing[0]!.editor.value?.name
+  const below = await Post.loadMissing([example], (p) =>
+    p.with('comments', (comments) => comments.with('user', (u) => u.with('letters'))),
+  )
+  below[0]!.comments.value[0]!.user.value.letters.value
+
+  // loading more below a loaded list gives one list, in both orders
+  const withComments = await Post.query().with('comments').firstOrFail()
+  const [listed] = await Post.loadMissing([withComments], (p) =>
+    p.with('comments', (comments) => comments.with('user')),
+  )
+  const names = listed!.comments.value.map((comment) => comment.user.value.name)
+  holds<Equal<typeof names, string[]>>()
+  listed!.comments.value.find((comment) => comment.user.value.name === 'a')?.user.value
+  listed!.comments.value.filter((comment) => comment.user.value.name === 'a')[0]?.user.value
+  const author = await User.query().with('posts', (posts) => posts.with('user')).firstOrFail()
+  const both = await author.loadMissing((u) => u.with('posts', (posts) => posts.with('comments')))
+  both.posts.value.map((found) => [found.user.value.name, found.comments.value])
+  both.posts.value.find((found) => found.user.value.name === 'a')?.comments.value
+  both.posts.value.filter((found) => found.comments.value.length > 0)[0]?.user.value
+  for (const found of both.posts.value) [found.user.value.name, found.comments.value]
+  const sentBoth = {} as Json<typeof both>
+  sentBoth.posts.map((found) => [found.user.name, found.comments.map((comment) => comment.body)])
+  const deepBoth = await both.loadMissing((u) =>
+    u.with('posts', (posts) => posts.with('comments', (comments) => comments.with('user'))),
+  )
+  deepBoth.posts.value.map((found) =>
+    found.comments.value.map((comment) => [comment.user.value.name, found.user.value.name]),
+  )
+  const sentDeep = {} as Json<typeof deepBoth>
+  sentDeep.posts.map((found) => found.comments.map((comment) => [comment.user.name, found.user.name]))
 }
 
 interface NotExact {
@@ -135,6 +182,8 @@ export async function invalid(post: Post, user: User, names: NotExact, flag: boo
   user.posts.through((found) => found.nope)
   // @ts-expect-error a column is not a relationship
   user.posts.through((found) => found.title)
+  // @ts-expect-error load takes only what loads
+  post.load((p) => p.where('votes', 1))
   // @ts-expect-error one takes only an order
   user.posts.one((posts) => posts.where('votes', 1))
   // @ts-expect-error latest without a column needs createdAt

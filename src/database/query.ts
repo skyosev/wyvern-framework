@@ -367,7 +367,7 @@ export class Query<M, R> extends Conditions<M, R> {
   async #read({ required, limit, offset = 0 }: Selection): Promise<M[]> {
     const rows = await this.#run(this.#select({ required, limit, offset }))
     const models = rows.map((row) => modelFrom(this.#model, row))
-    await loadInto(models, this)
+    await loadInto(models, this, 'missing')
     return models as M[]
   }
 

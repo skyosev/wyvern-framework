@@ -131,6 +131,68 @@ For an application with folders, relationships, factories and tests, copy the [s
 - You need only a router: use [Hono](https://hono.dev). Wyvern itself uses the router and the Node.js server of Hono.
 - You use another database than Postgres, or another runtime than Node.js. Wyvern supports neither.
 
+## Relationships
+
+A relationship is a getter. `with` loads it, `.value` reads it, and `.get()` always runs a query.
+
+```ts
+class User extends model('users', { id: id(), name: string(), email: string() }) {
+  get posts() { return this.hasMany(Post, 'userId') }
+  get publishedPosts() { return this.posts.filtered((posts) => posts.where('publishedAt', '!=', null)) }
+  get latestPost() { return this.posts.one((posts) => posts.latest('publishedAt')) }
+  get postComments() { return this.posts.through((post) => post.comments) }
+}
+```
+
+### Load
+
+```ts
+const post = await Post.query()
+  .with('user')
+  .with('comments', (comments) => comments.where('approved', true).latest().limit(10).with('user'))
+  .findOrFail(id)
+
+post.comments.value[0]?.user.value.name
+```
+
+- `limit` counts for each post, and not for all posts together.
+- A callback must return the query that it gets.
+- When the key of a `belongsTo` cannot be `null`, its callback only loads: a condition could leave out a user that the type promises. Use `filtered` there.
+
+`load` loads into models that you already have. `loadMissing` skips what is loaded, at each level:
+
+```ts
+const full = await post.load((post) => post.with('user'))
+const all = await Post.loadMissing(posts, (post) => post.with('comments', (comments) => comments.with('user')))
+```
+
+### Start a query, or create
+
+```ts
+await user.posts.query().where('publishedAt', null).paginate()
+await request.model(user.posts.query()) // 404 for a post of another user
+await user.posts.create({ title: 'Hello', body: 'My first post.' }) // sets userId
+```
+
+### Keys and fixed values
+
+```ts
+this.hasMany(Letter, 'authorEmail', { ownKey: 'email' })
+this.belongsTo(User, 'authorEmail', { relatedKey: 'email' })
+this.hasMany(Comment, 'commentableId', { where: { commentableType: 'post' } })
+```
+
+- `where` reads only rows with these values, and `create` writes them.
+- The column in `relatedKey` of a `belongsTo` must be unique. Wyvern does not check this.
+- Give the two columns of a relationship the same type in the database. With `text` on one side and `uuid` on the other, `with` works, but `whereHas` and the counts fail.
+
+### Derive one relationship from another
+
+- `filtered` takes conditions, `one` takes an order, and `through` takes the next relationship. Each works on the rows that the one before it gives. They only read.
+- `one` never picks a row with `null` in a column of its order. A user with only drafts has no `latestPost`.
+- A filter such as `whereHas('latestPost', ...)` needs an index on the foreign key, and is fastest with one on the key and the order, here `(user_id, published_at)`: 7 ms in place of 0.14 s for 500,000 posts. The same index helps `with` when it has a `limit`, and `user.posts.query()` with `limit`, `first` or `paginate`.
+- A `hasOne` needs an index on its foreign key too. `.references(...)` in a migration creates none, so add `.index()`.
+
 ## Commands
 
 | Command | What it does |
