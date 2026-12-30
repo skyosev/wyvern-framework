@@ -14,7 +14,6 @@ import { checkChoice, checkMorph, parentExists } from './morph-to.ts'
 import {
   aliasOf,
   checkDirection,
-  checkDeclaration,
   conditionsOf,
   firstOf,
   isFlat,
@@ -293,10 +292,11 @@ export let readAggregates: (
 ) => Promise<Map<unknown, ReadonlyMap<string, unknown>>>
 /** Whether the query can leave out a row that it could have found. */
 export let isNarrowed: (query: Query<any, any>) => boolean
+/** The relationship whose related rows the query reads. Only for a query that was made from a declaration. */
+export let declarationIn: (query: Query<any, any>) => Declaration
 /** The related models of each key, with the conditions, the order and the limit of the query. */
 export let readFor: (
   query: Query<any, any>,
-  declaration: Declaration,
   keys: readonly unknown[],
 ) => Promise<Map<unknown, Record<string, unknown>[]>>
 
@@ -305,8 +305,10 @@ export class Query<M, R> extends Conditions<M, R> {
   readonly #model: ModelDefinition
   readonly #target: Target
   readonly #declaration: Declaration | undefined
-  /** Undefined when the query only says what to load, for owners that it does not know. */
-  readonly #rows: Rows | undefined
+  /** Of a model, of one owner, or of the key `o.key` when the query only says what to load. */
+  readonly #rows: Rows
+  /** Whether the query only says what to load, for owners that it does not know. */
+  readonly #onlyLoads: boolean
   readonly #madeIn: Scope['transaction']
   readonly #loads = new Map<string, Load>()
   /** By the name of the property. */
@@ -338,7 +340,8 @@ export class Query<M, R> extends Conditions<M, R> {
     aggregatesOf = (query) => query.#aggregates
     readAggregates = (query, ids) => query.#readAggregates(ids)
     isNarrowed = (query) => query.#limit !== undefined || expressionOf(query) !== undefined
-    readFor = (query, declaration, keys) => query.#readFor(declaration, keys)
+    declarationIn = (query) => query.#declaration!
+    readFor = (query, keys) => query.#readFor(keys)
   }
 
   /** Reads all rows of a model, or the related rows of a declaration: of `owner`, or of those that `readFor` gets. */
@@ -349,10 +352,13 @@ export class Query<M, R> extends Conditions<M, R> {
     this.#model = target.model
     this.#target = target
     this.#declaration = declaration
+    this.#onlyLoads = declaration !== undefined && owner === undefined
     if (declaration === undefined) {
       this.#rows = { from: tableAt(this.#model, 0), where: [] }
-    } else if (owner !== undefined) {
-      this.#rows = rowsOf(declaration, 0, { one: sql`${parameter(owner[declaration.ownKey])}` })
+    } else {
+      const key = owner === undefined ? sql`o.key` : sql`${parameter(owner[declaration.ownKey])}`
+      // Also for owners that are not known yet, so that `with` already throws for a getter that cannot be used.
+      this.#rows = rowsOf(declaration, 0, { one: key })
     }
     // A query changes itself, so one that is shared between requests would collect the conditions of all of them.
     this.#madeIn = currentScope(`${this.#model.name}.query()`).transaction
@@ -383,7 +389,6 @@ export class Query<M, R> extends Conditions<M, R> {
 
     const { declaration, morph } = declarationOf(this.#model, name, refine)
     if (morph === undefined) {
-      checkDeclaration(declaration)
       this.#loads.set(name, { child: childFor(name, declaration, refine), hasCallback })
       return
     }
@@ -394,7 +399,7 @@ export class Query<M, R> extends Conditions<M, R> {
       kind,
       childFor(name, morph.declarationOf(kind), refine?.[kind]),
     ])
-    this.#loads.set(name, { kinds: Object.fromEntries(kinds), hasCallback })
+    this.#loads.set(name, { morph, kinds: Object.fromEntries(kinds), hasCallback })
   }
 
   #addAggregate(added: RelatedAggregate): void {
@@ -555,13 +560,10 @@ export class Query<M, R> extends Conditions<M, R> {
     return sql.join(this.#isOrderedById ? this.#order : [...this.#order, sql.id('id')])
   }
 
-  async #readFor(
-    declaration: Declaration,
-    keys: readonly unknown[],
-  ): Promise<Map<unknown, Record<string, unknown>[]>> {
-    checkDeclaration(declaration)
+  async #readFor(keys: readonly unknown[]): Promise<Map<unknown, Record<string, unknown>[]>> {
     if (keys.length === 0) return new Map()
 
+    const declaration = declarationIn(this)
     const isText = columnOf(declaration.owner, declaration.ownKey).kind === 'text'
     const isPlain = this.#limit === undefined && !isText && isFlat(declaration)
     const statement = isPlain
@@ -576,11 +578,11 @@ export class Query<M, R> extends Conditions<M, R> {
 
   /** The key of each row comes back as `owner.key`. */
   #selectByKeys(declaration: Declaration, keys: readonly unknown[]): Expression {
-    const isWanted = (key: Expression) => sql`${key} = any(${parameter(keys)})`
-    const rows = matching(rowsOf(declaration, 0, { many: isWanted }), this)
+    const key = keyColumn(declaration, 0)
+    const { from, where } = matching(this.#rows, this)
     return sql`
-      select ${keyColumn(declaration, 0)} as ${sql.id(OWNER_KEY)}, ${this.#columns()}
-      from ${rows.from} ${whereAll(conditionsOf(rows))} order by ${this.#uniqueOrder()}
+      select ${key} as ${sql.id(OWNER_KEY)}, ${this.#columns()}
+      from ${from} ${whereAll([sql`${key} = any(${parameter(keys)})`, ...where])} order by ${this.#uniqueOrder()}
     `
   }
 
@@ -592,7 +594,7 @@ export class Query<M, R> extends Conditions<M, R> {
     // A text column can also be a `uuid`, a `citext` or an enum, so the list takes its type from the column.
     const noKeys = sql`array(select ${keyColumn(declaration, 0)} from ${tableAt(declaration.related, 0)} limit 0)`
     const list = isText ? sql`${noKeys} || ${parameter(keys)}` : sql`${parameter(keys)}::bigint[]`
-    const rows = matching(rowsOf(declaration, 0, { one: sql`o.key` }), this)
+    const rows = matching(this.#rows, this)
     const columns = this.#columns()
     const order = this.#uniqueOrder()
     const rowsOfKey =
@@ -613,7 +615,7 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   #matchingRows(required?: Conditions<any, any>): Rows {
-    if (this.#rows === undefined) {
+    if (this.#onlyLoads) {
       throw new Error(`This query of ${this.#model.name} only says what to load with a model, so it cannot run.`)
     }
     return matching(this.#rows, ...(required === undefined ? [this] : [required, this]))

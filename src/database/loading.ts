@@ -1,18 +1,15 @@
 import { isHidden, readValue } from './columns.ts'
-import { morphPartsOf } from './morph-to.ts'
-import type { MorphTo } from './morph-to.ts'
-import { aggregatesOf, isNarrowed, loadsOf, Query, readAggregates, readFor } from './query.ts'
+import type { Morph } from './morph-to.ts'
+import { aggregatesOf, declarationIn, isNarrowed, loadsOf, Query, readAggregates, readFor } from './query.ts'
 import { joinColumnName, joinRowNames } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
-import { partsOf } from './relations.ts'
-import type { Relation } from './relations.ts'
 
 type StoredModel = Record<string, unknown>
 
 /** What one name in `with` asks for: one query, or one for each kind of related model. */
 export type Load = { readonly hasCallback: boolean } & (
   | { readonly child: Query<any, any> }
-  | { readonly kinds: Readonly<Record<string, Query<any, any>>> }
+  | { readonly morph: Morph; readonly kinds: Readonly<Record<string, Query<any, any>>> }
 )
 
 /** One result, held back until every query has succeeded. */
@@ -152,8 +149,8 @@ async function planLoads(
       continue
     }
 
-    await planParents(missing, name, load.kinds, plan)
-    const ownersByType = Map.groupBy(owners, (owner) => typeOf(owner, name, plan))
+    await planParents(missing, name, load, plan)
+    const ownersByType = Map.groupBy(owners, (owner) => typeOf(owner, name, load.morph, plan))
     for (const [kind, child] of Object.entries(load.kinds)) {
       await planLoads(relatedOf(ownersByType.get(kind) ?? [], name, plan), child, 'missing', plan)
     }
@@ -166,11 +163,7 @@ async function planRelated(
   child: Query<any, any>,
   plan: Plan,
 ): Promise<void> {
-  const [first] = owners
-  if (first === undefined) return
-
-  const { declaration } = partsOf(first[name] as Relation<any, any, any>)
-  const values = await valuesFor(owners, declaration, child)
+  const values = await valuesFor(owners, child)
   for (const [index, owner] of owners.entries()) planValue(owner, name, values[index], plan)
 }
 
@@ -178,22 +171,15 @@ async function planRelated(
 async function planParents(
   owners: readonly StoredModel[],
   name: string,
-  children: Readonly<Record<string, Query<any, any>>>,
+  { morph, kinds }: Extract<Load, { kinds: unknown }>,
   plan: Plan,
 ): Promise<void> {
-  const [first] = owners
-  if (first === undefined) return
-
-  const { morph } = morphPartsOf(first[name] as MorphTo<any, any>)
   // For all owners before the first query, because an update can change a type while the query of another kind runs.
   const ownersByKind = Map.groupBy(owners, (owner) => morph.kindOf(owner))
   for (const owner of owners) noteType(owner, name, morph.typeKey, plan)
 
   for (const [kind, ownersOfKind] of ownersByKind) {
-    const values =
-      kind === null
-        ? ownersOfKind.map(() => null)
-        : await valuesFor(ownersOfKind, morph.declarationOf(kind), children[kind]!)
+    const values = kind === null ? ownersOfKind.map(() => null) : await valuesFor(ownersOfKind, kinds[kind]!)
     for (const [index, owner] of ownersOfKind.entries()) planValue(owner, name, values[index], plan)
   }
 }
@@ -212,8 +198,7 @@ function noteType(owner: StoredModel, name: string, typeKey: string, plan: Plan)
 }
 
 /** The type that fits the loaded or planned value. The key does not count, because an update can empty it later. */
-function typeOf(owner: StoredModel, name: string, plan: Plan): unknown {
-  const { typeKey } = morphPartsOf(owner[name] as MorphTo<any, any>).morph
+function typeOf(owner: StoredModel, name: string, { typeKey }: Morph, plan: Plan): unknown {
   return plan.types.get(owner)?.get(name) ?? owner[typeKey]
 }
 
@@ -305,19 +290,16 @@ function notePlanned<V>(planned: Planned<V>, owner: StoredModel, name: string, v
 }
 
 export async function readOne(owner: StoredModel, declaration: Declaration): Promise<unknown> {
-  const [value] = await valuesFor([owner], declaration, new Query(declaration))
+  const [value] = await valuesFor([owner], new Query(declaration))
   return value
 }
 
 /** What the relationship holds for each owner. */
-async function valuesFor(
-  owners: readonly StoredModel[],
-  declaration: Declaration,
-  child: Query<any, any>,
-): Promise<unknown[]> {
+async function valuesFor(owners: readonly StoredModel[], child: Query<any, any>): Promise<unknown[]> {
+  const declaration = declarationIn(child)
   // An update can change the key of an owner while the query runs.
   const keys = owners.map((owner) => owner[declaration.ownKey])
-  const rowsByKey = await readFor(child, declaration, [...new Set(keys)].filter((key) => key !== null))
+  const rowsByKey = await readFor(child, [...new Set(keys)].filter((key) => key !== null))
   return owners.map((owner, index) => {
     const key = keys[index]
     const rows = rowsByKey.get(key) ?? []

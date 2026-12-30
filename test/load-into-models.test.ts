@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import { id, integer, model, string } from '../src/index.ts'
+import { id, integer, model } from '../src/index.ts'
 import { addComment, addPost, addUser, createBlogTables } from './blog.ts'
 import { databaseApp, inCommand, ownDatabase, recordStatements, watchStatements } from './database.ts'
 import { Post, User } from './types/blog.ts'
@@ -129,16 +129,18 @@ test('changes nothing when a query fails', async (t) => {
 })
 
 test('changes nothing when a getter fails for one of the models', async () => {
-  class Draft extends model('posts', { id: id(), userId: integer(), title: string() }) {
+  let broken: object | undefined
+  class Draft extends model('posts', { id: id(), userId: integer() }) {
     get user() {
-      if (this.title === 'Broken') throw new Error('This draft is broken.')
+      if (this === broken) throw new Error('This draft is broken.')
       return this.belongsTo(User, 'userId')
     }
   }
   await inCommand(app, async () => {
     await addUser()
-    for (const title of ['Whole', 'Broken']) await addPost({ title })
+    for (let n = 0; n < 2; n++) await addPost()
     const drafts = await Draft.query().orderBy('id').get()
+    broken = drafts[1]
 
     await assert.rejects(Draft.load(drafts, (draft) => draft.with('user')), { message: 'This draft is broken.' })
 

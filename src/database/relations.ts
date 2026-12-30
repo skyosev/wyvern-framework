@@ -316,7 +316,9 @@ type Parts = { declaration: Declaration; morph?: undefined } | { declaration?: u
 /** `refine` is what the caller got to narrow the relationship or to load more: a callback, or one for each kind. */
 export function declarationOf(model: ModelDefinition, name: string, refine?: unknown): Parts {
   const missing = `${model.name} has no relationship "${name}".`
-  const parts = partsFrom(model, (blank) => blank[name], `The getter "${name}"`, missing)
+  // From the prototype, because the name of a column is not the name of a getter.
+  const readGetter = (blank: StoredModel) => Reflect.get(model.prototype, name, blank)
+  const parts = partsFrom(model, readGetter, `The getter "${name}"`, missing)
   if (refine === undefined) return parts
   if (parts.morph === undefined) checkCallback(model, name, refine)
   else checkCallbacks(model, name, refine)
@@ -359,19 +361,38 @@ function partsThrough(model: ModelDefinition, next: (model: any) => unknown): Pa
 /** Tells an error of the framework from one that the code of a getter throws. */
 class WrongRelationship extends Error {}
 
-/** Reads the relationship without a row, so `read` can fail on the missing columns. */
+/**
+ * A model without a row. A getter that reads a column would give one relationship for the rows of all models, so it
+ * fails, also when a callback of the getter reads the column later.
+ */
+function blankOf(model: ModelDefinition, reader: string): StoredModel {
+  const blank: StoredModel = Object.create(model.prototype)
+  for (const name of Object.keys(model.columns)) {
+    Object.defineProperty(blank, name, {
+      get() {
+        throw new WrongRelationship(
+          `${reader} of ${model.name} reads the column "${name}", which has no value without a row, ` +
+            'so it cannot be used as a relationship.',
+        )
+      },
+    })
+  }
+  return blank
+}
+
+/** Reads the relationship without a row, because one query reads the related rows of many models. */
 function partsFrom(
   model: ModelDefinition,
   read: (blank: StoredModel) => unknown,
   reader: string,
   missing: string,
 ): Parts {
-  const blank: StoredModel = Object.create(model.prototype)
+  const blank = blankOf(model, reader)
   let found: unknown
   try {
     found = read(blank)
   } catch (error) {
-    // A getter can have a `through`, whose error already names what is wrong.
+    // The error already names what is wrong: a column, or a `through` in the getter.
     if (error instanceof WrongRelationship) throw error
     throw new WrongRelationship(
       `${reader} of ${model.name} failed without a row, so it cannot be used as a relationship.`,

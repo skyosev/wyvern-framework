@@ -309,11 +309,11 @@ test('names a wrong step', async () => {
   await inCommand(app, async () => {
     const user = await addUser()
 
-    assert.throws(() => user.posts.through((post) => post.title as any), {
+    assert.throws(() => user.posts.through(() => 'comments' as any), {
       message: 'The callback of through gives no relationship of Post.',
     })
-    const needsRow = () => user.posts.through((post) => (post.title.length > 3 ? post.comments : post.latestComment))
-    assert.throws(needsRow, (error: Error) => {
+    const failing = () => user.posts.through((post) => (post as any).missing.comments)
+    assert.throws(failing, (error: Error) => {
       assert.equal(
         error.message,
         'The callback of through of Post failed without a row, so it cannot be used as a relationship.',
@@ -330,27 +330,27 @@ test('names a wrong step of a getter', async () => {
       return this.hasMany(Post, 'userId')
     }
 
-    get titles() {
-      return this.posts.through((post) => post.title as any)
+    get names() {
+      return this.posts.through(() => 'comments' as any)
     }
 
     get postsOfAnother() {
       return this.posts.through(() => this.posts)
     }
 
-    get longPosts() {
-      return this.posts.through((post) => (post.title.length > 3 ? post.comments : post.latestComment))
+    get failing() {
+      return this.posts.through((post) => (post as any).missing.comments)
     }
   }
 
   await inCommand(app, async () => {
     const withRelation = (name: string) => () => Author.query().with(name as any)
 
-    assert.throws(withRelation('titles'), { message: 'The callback of through gives no relationship of Post.' })
+    assert.throws(withRelation('names'), { message: 'The callback of through gives no relationship of Post.' })
     assert.throws(withRelation('postsOfAnother'), {
       message: 'The callback of through of Post must start from the model that it gets.',
     })
-    assert.throws(withRelation('longPosts'), (error: Error) => {
+    assert.throws(withRelation('failing'), (error: Error) => {
       assert.equal(
         error.message,
         'The callback of through of Post failed without a row, so it cannot be used as a relationship.',
