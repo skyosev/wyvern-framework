@@ -4,8 +4,8 @@ import { once } from 'node:events'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { Agent, request as httpRequest } from 'node:http'
 import type { IncomingMessage } from 'node:http'
-import { connect } from 'node:net'
-import type { Socket } from 'node:net'
+import { connect, createServer } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -397,39 +397,52 @@ test('asks for an equals sign before a pattern', async (t) => {
   }
 })
 
-function isRunning(pid: number): boolean {
-  try {
-    return process.kill(pid, 0)
-  } catch {
-    return false
-  }
+const SLOW_FILES = {
+  'a file that handles the signal': {
+    options: [],
+    work: "process.on('SIGTERM', () => {}); socket.write('ready'); await wait(10_000)",
+  },
+  'a file that blocks the runner': {
+    options: ['--test-isolation=none'],
+    work: "socket.write('ready'); const end = Date.now() + 10_000; while (Date.now() < end);",
+  },
 }
 
 // The two limits for the end of the processes are together shorter than the slow test, so it fails when that test ends
 // by itself, and a process that is left after a failure ends soon.
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  test(`stops the tests on ${signal}`, async (t) => {
-    const files = {
-      'tests/slow.test.ts': `
-        import { writeFileSync } from 'node:fs'
-        import { test } from 'node:test'
-        import { setTimeout as wait } from 'node:timers/promises'
-        test('waits', async () => {
-          writeFileSync('pid.txt', String(process.pid))
-          await wait(10_000)
-        })
-      `,
-    }
-    const { child, folder } = start(t, ['test'], { files })
-    const pidFile = join(folder, 'pid.txt')
-    await eventually(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '', 5000)
-    const pid = Number(readFileSync(pidFile, 'utf8'))
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+  for (const [name, { options, work }] of Object.entries(SLOW_FILES)) {
+    test(`stops ${name} on ${signal}`, async (t) => {
+      const server = createServer().listen(0, '127.0.0.1')
+      t.after(() => server.close())
+      await once(server, 'listening')
+      const { port } = server.address() as AddressInfo
+      const files = {
+        'tests/slow.test.ts': `
+          import { once } from 'node:events'
+          import { connect } from 'node:net'
+          import { test } from 'node:test'
+          import { setTimeout as wait } from 'node:timers/promises'
+          test('is slow', async () => {
+            const socket = connect(${port}, '127.0.0.1')
+            await once(socket, 'connect')
+            ${work}
+          })
+        `,
+      }
+      const { child } = start(t, ['test', ...options], { files })
+      const [socket] = (await once(server, 'connection')) as [Socket]
+      // A signal before the slow work would end the file in any case.
+      await once(socket, 'data', { signal: AbortSignal.timeout(5000) })
+      socket.resume()
 
-    child.kill(signal)
+      child.kill(signal)
 
-    // Not `exited`: it waits for every process that holds the output, and has no limit of its own.
-    await eventually(() => child.exitCode !== null || child.signalCode !== null, 3000)
-    assert.equal(child.exitCode, 1)
-    await eventually(() => !isRunning(pid), 2000)
-  })
+      // Not `exited`: it waits for every process that holds the output, and has no limit of its own.
+      await eventually(() => child.exitCode !== null || child.signalCode !== null, 3000)
+      assert.equal(child.exitCode, 1)
+      // The socket closes when the process of the file has ended. Its process id can stay in use after that.
+      await eventually(() => socket.closed, 2000)
+    })
+  }
 }
