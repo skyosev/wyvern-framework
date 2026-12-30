@@ -158,3 +158,34 @@ test('refuses a name that Postgres would cut off', async () => {
   assert.match(error.message, /\b63\b/)
   assert.deepEqual(await columnsOf('posts'), [])
 })
+
+test('refuses a table name that Postgres would cut off', async () => {
+  // 'é' is one letter of two bytes, and Postgres counts bytes.
+  for (const table of ['t'.repeat(64), 'é'.repeat(32)]) {
+    const error = await errorOf(inCommand(app, () => schema.create(table, (columns) => columns.id())))
+
+    assert.ok(error.message.includes(table), error.message)
+    assert.match(error.message, /\b63\b/)
+    assert.deepEqual(await columnsOf(table), [])
+  }
+})
+
+test('refuses a column name that Postgres would cut off', async () => {
+  const column = 'c'.repeat(64)
+
+  const error = await errorOf(inCommand(app, () => schema.create('posts', (table) => table.text(column))))
+
+  assert.ok(error.message.includes(column), error.message)
+  assert.match(error.message, /\b63\b/)
+  assert.deepEqual(await columnsOf('posts'), [])
+})
+
+test('keeps the longest names', async () => {
+  const table = 't'.repeat(63)
+  const column = 'c'.repeat(63)
+
+  await inCommand(app, () => schema.create(table, (columns) => columns.text(column)))
+
+  const names = (await columnsOf(table)).map((each) => each.column_name)
+  assert.deepEqual(names, [column])
+})

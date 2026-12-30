@@ -2,7 +2,7 @@ import { sql } from 'kysely'
 import type { RawBuilder } from 'kysely'
 import { currentDatabase } from './connection.ts'
 
-/** Postgres cuts a longer name off without an error, and nothing would then find the index by its name. */
+/** Postgres cuts a longer name off without an error, and the database then has another name than the application. */
 const LONGEST_NAME = 63
 
 /** A symbol, so that no default of a caller can be taken for it. */
@@ -122,7 +122,15 @@ export const schema = {
   },
 }
 
+function assertKept(kind: 'table' | 'column' | 'index', name: string): void {
+  if (Buffer.byteLength(name) > LONGEST_NAME) {
+    throw new Error(`The ${kind} name "${name}" is longer than the ${LONGEST_NAME} bytes that Postgres keeps.`)
+  }
+}
+
 function createTable(table: string, columns: Column[]) {
+  assertKept('table', table)
+  for (const { name } of columns) assertKept('column', name)
   return sql<Record<string, unknown>>`create table ${sql.id(table)} (${sql.join(columns.map(definitionOf))})`
 }
 
@@ -142,9 +150,7 @@ function definitionOf({ name, type, isNullable, default: value, references }: Co
 
 function createIndex(table: string, column: string, kind: IndexKind) {
   const name = `${table}_${column}_${kind}`
-  if (Buffer.byteLength(name) > LONGEST_NAME) {
-    throw new Error(`The index name "${name}" is longer than the ${LONGEST_NAME} bytes that Postgres keeps.`)
-  }
+  assertKept('index', name)
   const create = sql.raw(kind === 'unique' ? 'create unique index' : 'create index')
   return sql<Record<string, unknown>>`${create} ${sql.id(name)} on ${sql.id(table)} (${sql.id(column)})`
 }
