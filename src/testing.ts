@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { after, before, test as nodeTest } from 'node:test'
 import type { App } from './app.ts'
-import { markUnderTest } from './database/connection.ts'
+import { closeRealDatabase, protectDatabases, realDatabaseOf } from './database/connection.ts'
 import type { Database } from './database/connection.ts'
 import { takeTestDatabase } from './database/test-databases.ts'
+import { alreadyEnded } from './database/transaction.ts'
 import { runInScope } from './scope.ts'
 
 const DEFAULT_TIMEOUT = 30_000
@@ -23,38 +24,55 @@ export interface SendOptions {
   headers?: Record<string, string | null>
 }
 
-/** With a database, all tests of a file share a copy of it, and each test runs in a transaction that is rolled back. */
-export function createTest(app: App): TestFunction {
-  let needsDatabase = app.settings.databaseUrl !== undefined
-  if (needsDatabase) markUnderTest(app)
+export interface CreateTestOptions {
+  /**
+   * The tests run in the database of `DATABASE_URL`: nothing is copied and nothing rolls back. A hook cannot query it,
+   * and work that outlives its test cannot start a query there. So a test awaits its writes and cleans up in its own
+   * body. A statement that still runs when the test ends is cancelled, but Postgres can still save its writes.
+   */
+  usesRealDatabase?: boolean
+}
+
+/**
+ * With a database, all tests of a file share a copy of it, and each test runs in a transaction that is rolled back,
+ * unless `usesRealDatabase` is set.
+ */
+export function createTest(app: App, { usesRealDatabase = false }: CreateTestOptions = {}): TestFunction {
+  protectDatabases()
+  const hasDatabase = app.settings.databaseUrl !== undefined
+  let needsHooks = hasDatabase
 
   let taken: Awaited<ReturnType<typeof takeTestDatabase>> | undefined
   const addHooks = () => {
-    const take = async () => {
-      taken = await takeTestDatabase(app)
+    if (!usesRealDatabase) {
+      const take = async () => {
+        taken = await takeTestDatabase(app)
+      }
+      before(take, { timeout: LONGEST_PREPARATION })
     }
-    before(take, { timeout: LONGEST_PREPARATION })
     // Waits for a query that was cancelled. Else the process ends before Postgres hears of the cancel.
-    after(() => taken?.close(), { timeout: LONGEST_CLEANUP })
+    after(() => (usesRealDatabase ? closeRealDatabase(app) : taken?.close()), { timeout: LONGEST_CLEANUP })
   }
   // The first test can be in a `describe`, and a hook that is added there belongs only to that `describe`.
   const forWholeFile = AsyncLocalStorage.snapshot()
 
   return (name: string, ...rest: [TestBody] | [{ timeout?: number }, TestBody]) => {
     // Not before the first test: with `--test-force-exit`, Node never ends a file that has hooks and no test.
-    if (needsDatabase) forWholeFile(addHooks)
-    needsDatabase = false
+    if (needsHooks) forWholeFile(addHooks)
+    needsHooks = false
 
     const [options, run] = rest.length === 1 ? [{}, rest[0]] : rest
-    void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, ({ signal }) =>
-      runTest(app, taken?.database, signal, async () => run({ client: new TestClient(app) })),
-    )
+    void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, ({ signal }) => {
+      const database = usesRealDatabase && hasDatabase ? realDatabaseOf(app) : taken?.database
+      return runTest(app, database, usesRealDatabase, signal, async () => run({ client: new TestClient(app) }))
+    })
   }
 }
 
 async function runTest(
   app: App,
   database: Database | undefined,
+  usesRealDatabase: boolean,
   signalOfTest: AbortSignal,
   run: () => Promise<void>,
 ): Promise<void> {
@@ -63,11 +81,15 @@ async function runTest(
   signalOfTest.addEventListener('abort', abort)
   try {
     await runInScope({ app, database, signal: controller.signal }, async () =>
-      database === undefined ? run() : database.transactionForTest(run),
+      database === undefined || usesRealDatabase ? run() : database.transactionForTest(run),
     )
   } finally {
     // Node also aborts its signal when a test passes, and a late query would then not say that an `await` is missing.
     signalOfTest.removeEventListener('abort', abort)
+    // No transaction ends here to refuse late work, and a request that the test left behind has a `state` of its own:
+    // it shares only the signal with the test. An ordinary test must not abort. The signal is a part of
+    // `request().signal`, so this runs each `abort` listener of the application, also after a request that succeeded.
+    if (usesRealDatabase) controller.abort(alreadyEnded('a test'))
   }
 }
 

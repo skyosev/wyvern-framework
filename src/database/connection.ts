@@ -203,27 +203,43 @@ export function databaseOn(client: pg.Client, log: System['log']): Database {
 }
 
 const databases = new WeakMap<App, Database>()
-const appsUnderTest = new WeakSet<App>()
+let isTestProcess = false
 
-/** From now on, nothing in this process reaches the application's own database by itself. */
-export function markUnderTest(app: App): void {
-  appsUnderTest.add(app)
+/** From now on, no application in this process reaches its own database by itself. */
+export function protectDatabases(): void {
+  isTestProcess = true
 }
 
-export function isUnderTest(app: App): boolean {
-  return appsUnderTest.has(app)
+/** Without `DATABASE_URL` there is nothing to protect, and the error must stay the one about the missing setting. */
+export function isProtected(app: App): boolean {
+  return isTestProcess && app.settings.databaseUrl !== undefined
 }
 
 export function databaseOf(app: App): Database {
-  if (isUnderTest(app)) {
-    throw new Error('This query ran outside a test. In a test file, use the client, models and `db` inside a test.')
+  if (isProtected(app)) {
+    throw new Error(
+      'This query ran outside a test, or in another application than the one of the test, ' +
+        'so it would reach the real database. Use the client, models and `db` inside a test. ' +
+        'A test that needs the real database uses createTest(app, { usesRealDatabase: true }).',
+    )
   }
+  return realDatabaseOf(app)
+}
+
+export function realDatabaseOf(app: App): Database {
   let database = databases.get(app)
   if (database === undefined) {
     database = openDatabase(connectionOptions(app), app.system.log)
     databases.set(app, database)
   }
   return database
+}
+
+export async function closeRealDatabase(app: App): Promise<void> {
+  const database = databases.get(app)
+  // A pool refuses a second `end`, and more than one hook can close the database of an application.
+  databases.delete(app)
+  await database?.close()
 }
 
 export function currentDatabase(): Database {

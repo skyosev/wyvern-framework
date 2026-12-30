@@ -5,7 +5,7 @@ import { test as nodeTest } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import pg from 'pg'
 import { run } from '../src/console.ts'
-import { isUniqueViolation } from '../src/database/db.ts'
+import { db, isUniqueViolation } from '../src/database/db.ts'
 import { prepareTestDatabases } from '../src/database/test-databases.ts'
 import type { Handler } from '../src/routing.ts'
 import { createTest } from '../src/testing.ts'
@@ -71,6 +71,10 @@ test('sends a request', async ({ client }) => {
   response.assertOk()
   assert.deepEqual(response.json(), [{ id: 1 }])
   assert.equal(response.text(), '[{"id":1}]')
+})
+
+test('says that DATABASE_URL is missing', async () => {
+  assert.match((await errorOf(db.sql`select 1`)).message, /DATABASE_URL is not set/)
 })
 
 test('sends an object as JSON and URLSearchParams as a form', async ({ client }) => {
