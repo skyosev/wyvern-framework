@@ -4,16 +4,16 @@ import { once } from 'node:events'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { Agent, request as httpRequest } from 'node:http'
 import type { IncomingMessage } from 'node:http'
-import { connect } from 'node:net'
-import type { Socket } from 'node:net'
+import { connect, createServer } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { describe, test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { text } from 'node:stream/consumers'
 import { setTimeout as wait } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 import { ownDatabase } from './database.ts'
-import { temporaryFolder } from './helpers.ts'
+import { eventually, temporaryFolder } from './helpers.ts'
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/main.ts')
 const KEY = `base64:${Buffer.alloc(32).toString('base64')}`
@@ -380,5 +380,71 @@ test('names the commands after an unknown one', async (t) => {
     assert.equal((await exited).status, 1)
     const commands = ['serve', 'route:list', 'key:generate', 'migrate', 'db:seed', 'test']
     assert.ok(output.stderr.includes(`The commands are: ${commands.join(', ')}.`), output.stderr)
+  }
+})
+
+test('asks for an equals sign before a pattern', async (t) => {
+  const files = { 'tests/a.test.ts': "import { test } from 'node:test'\ntest('foo', () => {})" }
+  for (const [option, args] of Object.entries({
+    '--test-name-pattern': ['--test-name-pattern', 'foo'],
+    '--test-skip-pattern': ['tests/a.test.ts', '--test-skip-pattern', 'foo'],
+  })) {
+    const { exited, output } = start(t, ['test', ...args], { files })
+
+    assert.equal((await exited).status, 1)
+    assert.equal(output.stderr, `Give ${option} its pattern after an equals sign, such as ${option}=word.\n`)
+    assert.equal(output.stdout, '')
+  }
+})
+
+const SLOW_FILES = {
+  'a file that handles the signal': {
+    options: [],
+    work: "process.on('SIGTERM', () => {}); socket.write('ready'); await wait(10_000)",
+  },
+  'a file that blocks the runner': {
+    options: ['--test-isolation=none'],
+    work: "socket.write('ready'); const end = Date.now() + 10_000; while (Date.now() < end);",
+  },
+}
+
+// The two limits for the end of the processes are together shorter than the slow test, so it fails when that test ends
+// by itself, and a process that is left after a failure ends soon.
+describe('stops the tests', { concurrency: true }, () => {
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    for (const [name, { options, work }] of Object.entries(SLOW_FILES)) {
+      test(`stops ${name} on ${signal}`, async (t) => {
+        const server = createServer().listen(0, '127.0.0.1')
+        t.after(() => server.close())
+        await once(server, 'listening')
+        const { port } = server.address() as AddressInfo
+        const files = {
+          'tests/slow.test.ts': `
+            import { once } from 'node:events'
+            import { connect } from 'node:net'
+            import { test } from 'node:test'
+            import { setTimeout as wait } from 'node:timers/promises'
+            test('is slow', async () => {
+              const socket = connect(${port}, '127.0.0.1')
+              await once(socket, 'connect')
+              ${work}
+            })
+          `,
+        }
+        const { child } = start(t, ['test', ...options], { files })
+        const [socket] = (await once(server, 'connection')) as [Socket]
+        // A signal before the slow work would end the file in any case.
+        await once(socket, 'data', { signal: AbortSignal.timeout(5000) })
+        socket.resume()
+
+        child.kill(signal)
+
+        // Not `exited`: it waits for every process that holds the output, and has no limit of its own.
+        await eventually(() => child.exitCode !== null || child.signalCode !== null, 3000)
+        assert.equal(child.exitCode, 1)
+        // The socket closes when the process of the file has ended. Its process id can stay in use after that.
+        await eventually(() => socket.closed, 2000)
+      })
+    }
   }
 })

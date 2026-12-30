@@ -3,6 +3,7 @@ import { AsyncResource } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { beforeEach, test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import type { App } from '../src/app.ts'
 import { db } from '../src/database/db.ts'
 import type { Handler } from '../src/routing.ts'
 import { runInScope } from '../src/scope.ts'
@@ -37,6 +38,16 @@ async function assertStopsWithin(milliseconds: number, answer: Promise<Response>
   assert.equal((await answer).status, 503)
   const duration = performance.now() - begin
   assert.ok(duration < milliseconds, `The answer took ${duration} ms.`)
+}
+
+/** Writes a row in a transaction, and then sends a request there that passes its deadline. */
+async function timeOutInTransaction(app: App): Promise<void> {
+  await runInScope({ app }, () =>
+    db.transaction(async () => {
+      await put('a')
+      assert.equal((await send(app, '/')).status, 503)
+    }),
+  )
 }
 
 const hasNoSleep = async () => (await runningSleeps(client)) === 0
@@ -236,4 +247,94 @@ test('answers in time when Postgres refuses the connection for the cancel', asyn
   await wait(1000)
 
   assert.deepEqual(await names(), [])
+})
+
+test('names the cancelled query that ended a transaction', async () => {
+  const { app } = appWith(async () => {
+    await db.sql`select pg_sleep(3)`
+    return new Response('ok')
+  })
+
+  const error = await errorOf(timeOutInTransaction(app))
+
+  assert.equal(error.message, 'A query in this transaction failed, so Postgres saves none of its writes.')
+  assert.equal(error.cause.status, 503)
+  assert.deepEqual(await names(), [])
+})
+
+test('commits around a request that lost its own transaction', async () => {
+  const { app } = appWith(async () => {
+    await db.transaction(() => db.sql`select pg_sleep(3)`)
+    return new Response('ok')
+  })
+
+  await timeOutInTransaction(app)
+
+  assert.deepEqual(await names(), ['a'])
+})
+
+test('commits when a query gave up before it started', async () => {
+  const { app } = appWith(async () => {
+    await put('b')
+    return new Response('ok')
+  })
+
+  await runInScope({ app }, () =>
+    db.transaction(async () => {
+      await put('a')
+      const sleep = db.sql`select pg_sleep(0.3)`
+      assert.equal((await send(app, '/')).status, 503)
+      await sleep
+    }),
+  )
+
+  assert.deepEqual(await names(), ['a'])
+})
+
+test('commits when the log of a timeout tries a query', async () => {
+  const { app } = appWith(async () => {
+    await wait(300)
+    return new Response('ok')
+  })
+  let audit: Promise<Error> | undefined
+  app.system.log = () => {
+    audit = errorOf(put('audit'))
+  }
+
+  await timeOutInTransaction(app)
+
+  assert.equal((await audit)?.message, 'Service Unavailable')
+  assert.deepEqual(await names(), ['a'])
+})
+
+test('logs a HEAD that passes its deadline before its answer', async () => {
+  const { app, messages } = appWith(async () => {
+    await wait(150)
+    return new Response('ok')
+  })
+
+  assert.equal((await send(app, '/', { method: 'HEAD' })).status, 503)
+
+  assert.deepEqual(messages(), [DEADLINE_LINE])
+})
+
+test('limits the cleanup behind a HEAD', async () => {
+  const { app, messages } = appWith(
+    () =>
+      new Response(
+        new ReadableStream({
+          async cancel() {
+            await db.sql`select pg_sleep(3)`
+          },
+        }),
+      ),
+    // Long enough for the sleep to reach Postgres on a busy machine.
+    { limit: 1000 },
+  )
+
+  assert.equal((await send(app, '/', { method: 'HEAD' })).status, 200)
+  await eventually(async () => !(await hasNoSleep()))
+  await eventually(hasNoSleep, 1500)
+
+  assert.deepEqual(messages(), [])
 })

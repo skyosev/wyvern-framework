@@ -20,6 +20,8 @@ export interface Scope {
 export const scopes = new AsyncLocalStorage<Scope>()
 
 /** Inside another scope of the same application, the new one joins its transaction, its database and its deadline. */
+export function openScope(values: Omit<Scope, 'state'> & { signal: AbortSignal }): Scope & { signal: AbortSignal }
+export function openScope(values: Omit<Scope, 'state'>): Scope
 export function openScope(values: Omit<Scope, 'state'>): Scope {
   const state = { isClosed: false }
   const outer = scopes.getStore()

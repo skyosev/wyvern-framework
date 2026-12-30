@@ -71,6 +71,9 @@ const wrongDatabaseUrls = [
   'postgres://a:secret-42@h/db?port=abc',
   'postgres://a:secret-42#x@h/b',
   'postgres://a:42/secret-42@h/db',
+  'postgres://a:42/secret-42?x@h/db',
+  'postgres://a:42/secret-42#x@h/db',
+  'postgres://a:secret-42@h/db?application_name=x@y',
 ]
 
 test('names DATABASE_URL without its value', () => {
@@ -84,6 +87,18 @@ test('names DATABASE_URL without its value', () => {
       },
       url,
     )
+  }
+})
+
+test('says how to write an @ in DATABASE_URL', () => {
+  const url = 'postgres://a:secret-42@h/db?application_name=x@y'
+
+  assert.throws(() => settingsOf(undefined, { DATABASE_URL: url }), /%40/)
+})
+
+test('accepts a database URL with options', () => {
+  for (const url of ['postgres://a:b@h/db?sslmode=disable', 'postgres://a:b@h/db?application_name=x%40y']) {
+    assert.equal(settingsOf(undefined, { DATABASE_URL: url }).databaseUrl, url)
   }
 })
 

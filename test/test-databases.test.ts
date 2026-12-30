@@ -10,7 +10,7 @@ import { db } from '../src/database/db.ts'
 import { schema } from '../src/database/schema.ts'
 import { prepareTestDatabases, takeTestDatabase } from '../src/database/test-databases.ts'
 import { runInScope } from '../src/scope.ts'
-import { databaseApp, inCommand, ownDatabase, queryOnce, urlOf } from './database.ts'
+import { databaseApp, inCommand, ownDatabase, queryOnce, runningSleeps, urlOf } from './database.ts'
 import { errorOf, eventually, runNode, temporaryFolder } from './helpers.ts'
 
 const FRAMEWORK = JSON.stringify(import.meta.resolve('../src/index.ts'))
@@ -26,7 +26,7 @@ const createPosts = `
     })
 `
 
-const appWith = (moreMigrations = '') => `
+const appWith = (moreMigrations = '', moreRoutes = '') => `
   import { createApp, db } from ${FRAMEWORK}
   import { createPosts } from './database/migrations/1_posts.ts'
   export const app = createApp({
@@ -34,6 +34,7 @@ const appWith = (moreMigrations = '') => `
     routes: {
       web(route) {
         route.get('/add', async () => Response.json(await db.sql\`insert into posts (title) values ('added')\`))
+        ${moreRoutes}
       },
       api() {},
     },
@@ -88,6 +89,25 @@ async function runTests(folder: string, args: string[] = []) {
 }
 
 const countPosts = async (database: string) => (await queryOnce(urlOf(database), 'select from posts')).length
+
+/** A project with a second application, and `realTest` for the tests that use its real database. */
+function realProject(testFile: string, second = appWith()) {
+  return project({
+    'second.ts': second,
+    'tests/real.ts': `
+      import { createTest } from ${TESTING}
+      import { app as second } from '../second.ts'
+      export const realTest = createTest(second, { usesRealDatabase: true })
+    `,
+    'tests/a.test.ts': testFile,
+  })
+}
+
+/** With `APP_DEBUG`, the answer to a request shows the error of its query. */
+async function migrateWithDebug(folder: string) {
+  appendFileSync(join(folder, '.env'), '\nAPP_DEBUG=true')
+  assert.equal((await runNode(folder, ['main.ts', 'migrate'])).status, 0)
+}
 
 type Kind = 'template' | 'database'
 
@@ -225,6 +245,31 @@ test('shares one database between the suites of a file', async () => {
   assert.equal((await databasesOf(client, name, 'database')).length, 1)
 })
 
+test('says where to put a test that has no database', async () => {
+  const { folder } = await project({
+    'tests/a.test.ts': `
+      import { writeFileSync } from 'node:fs'
+      import { test as nodeTest } from 'node:test'
+      import { setTimeout as wait } from 'node:timers/promises'
+      import { test } from './test.ts'
+      nodeTest('outer', async () => {
+        test('inner', () => writeFileSync('body.txt', ''))
+        // Node cancels an inner test that still runs when the outer one ends.
+        await wait(200)
+      })
+    `,
+  })
+
+  const { status, output } = await runTests(folder, ['tests/a.test.ts'])
+
+  const problem =
+    'This test has no database, because the first test of the file began inside another test. ' +
+    'Put the tests at the top level of the file or in a `describe`.'
+  assert.equal(existsSync(join(folder, 'body.txt')), false, 'The body ran.')
+  assert.equal(status, 1, output)
+  assert.ok(output.includes(problem), output)
+})
+
 test('keeps the client in a hook away from the database of the application', async () => {
   const { url, folder } = await project({
     'tests/a.test.ts': `
@@ -238,8 +283,7 @@ test('keeps the client in a hook away from the database of the application', asy
       after(async () => writeFileSync('answer.txt', (await saved.get('/add')).text()))
     `,
   })
-  appendFileSync(join(folder, '.env'), '\nAPP_DEBUG=true')
-  assert.equal((await runNode(folder, ['main.ts', 'migrate'])).status, 0)
+  await migrateWithDebug(folder)
 
   await runTests(folder, ['tests/a.test.ts'])
 
@@ -247,25 +291,142 @@ test('keeps the client in a hook away from the database of the application', asy
   assert.match(readFileSync(join(folder, 'answer.txt'), 'utf8'), /outside a test/)
 })
 
-test('refuses migrate inside a test', async () => {
-  const { url, folder } = await project({
-    'tests/a.test.ts': `
+for (const [place, { importOfTest, pathOfApp }] of Object.entries({
+  'inside a test': { importOfTest: "import { test } from './test.ts'", pathOfApp: '../app.ts' },
+  'in a test of the real database': {
+    importOfTest: "import { realTest as test } from './real.ts'",
+    pathOfApp: '../second.ts',
+  },
+})) {
+  test(`refuses migrate ${place}`, async () => {
+    const { url, folder } = await realProject(`
       import { writeFileSync } from 'node:fs'
       import { run } from ${FRAMEWORK}
-      import { app } from '../app.ts'
-      import { test } from './test.ts'
+      import { app } from '${pathOfApp}'
+      ${importOfTest}
       test('migrates', async () => {
         console.error = (message) => writeFileSync('problem.txt', message)
         await run(app, ['migrate'])
       })
-    `,
+    `)
+
+    const { status } = await runTests(folder, ['tests/a.test.ts'])
+
+    assert.deepEqual(await queryOnce(url, "select tablename from pg_tables where schemaname = 'public'"), [])
+    assert.equal(status, 1)
+    assert.match(readFileSync(join(folder, 'problem.txt'), 'utf8'), /would change the real database/)
   })
+}
 
-  const { status } = await runTests(folder, ['tests/a.test.ts'])
+test('gives the real database only to the test that asks for it', async () => {
+  const { name, folder } = await realProject(`
+    import assert from 'node:assert/strict'
+    import { writeFileSync } from 'node:fs'
+    import { db } from ${FRAMEWORK}
+    import { app as second } from '../second.ts'
+    import { realTest } from './real.ts'
+    import { test } from './test.ts'
 
-  assert.deepEqual(await queryOnce(url, "select tablename from pg_tables where schemaname = 'public'"), [])
-  assert.equal(status, 1)
-  assert.match(readFileSync(join(folder, 'problem.txt'), 'utf8'), /migrate/)
+    test('does not ask', async () => {
+      const answer = await second.handle(new Request('http://localhost/add'))
+      writeFileSync('answer.txt', await answer.text())
+      assert.equal((await db.sql\`select from posts\`).length, 0)
+    })
+    realTest('asks', async ({ client }) => {
+      ;(await client.get('/add')).assertOk()
+    })
+  `)
+  await migrateWithDebug(folder)
+
+  const { status, output } = await runTests(folder, ['tests/a.test.ts'])
+
+  assert.equal(status, 0, output)
+  assert.match(readFileSync(join(folder, 'answer.txt'), 'utf8'), /in another application/)
+  assert.equal(await countPosts(name), 1)
+})
+
+test('protects a file whose only test uses the real database', async () => {
+  const { name, folder } = await realProject(`
+    import { writeFileSync } from 'node:fs'
+    import { after } from 'node:test'
+    import { app } from '../app.ts'
+    import { realTest } from './real.ts'
+
+    let saved
+    realTest('asks', async ({ client }) => {
+      saved = client
+      ;(await client.get('/add')).assertOk()
+      const answer = await app.handle(new Request('http://localhost/add'))
+      writeFileSync('other.txt', await answer.text())
+    })
+    after(async () => writeFileSync('hook.txt', (await saved.get('/add')).text()))
+  `)
+  await migrateWithDebug(folder)
+
+  const { status, output } = await runTests(folder, ['tests/a.test.ts'])
+
+  assert.equal(status, 0, output)
+  assert.match(readFileSync(join(folder, 'other.txt'), 'utf8'), /in another application/)
+  assert.match(readFileSync(join(folder, 'hook.txt'), 'utf8'), /outside a test/)
+  assert.equal(await countPosts(name), 1)
+})
+
+test('ends the permission of a request with its test', async () => {
+  const slowRoute = `
+    route.get('/slow', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      return Response.json(await db.sql\`insert into posts (title) values ('slow')\`)
+    })
+  `
+  const { name, folder } = await realProject(
+    `
+      import assert from 'node:assert/strict'
+      import { setTimeout as wait } from 'node:timers/promises'
+      import { createTest } from ${TESTING}
+      import { app as second } from '../second.ts'
+      import { realTest } from './real.ts'
+
+      let slow
+      let late
+      realTest('leaves two requests behind', ({ client }) => {
+        slow = client.get('/slow')
+        late = wait(100).then(() => client.get('/add'))
+      })
+      createTest(second, { usesRealDatabase: true })('asks again', async ({ client }) => {
+        for (const answer of [await slow, await late]) assert.match(answer.text(), /a test that already ended/)
+        ;(await client.get('/add')).assertOk()
+      })
+    `,
+    appWith('', slowRoute),
+  )
+  await migrateWithDebug(folder)
+
+  const { status, output } = await runTests(folder, ['tests/a.test.ts'])
+
+  assert.equal(status, 0, output)
+  assert.equal(await countPosts(name), 1)
+})
+
+test('stops the queries of a test of the real database at its limit', async () => {
+  const { client, name, folder } = await realProject(`
+    import { db } from ${FRAMEWORK}
+    import { realTest } from './real.ts'
+    realTest('writes slowly', { timeout: 1000 }, async () => {
+      await db.sql\`insert into posts (title) select 'slow' from pg_sleep(3)\`
+    })
+  `)
+  await migrateWithDebug(folder)
+
+  const ended = runTests(folder, ['tests/a.test.ts'])
+  // The write runs in the real database. Else a test that fails before its query would pass too.
+  await eventually(async () => (await runningSleeps(client)) === 1, 10_000)
+  const { status, output } = await ended
+
+  assert.equal(status, 1, output)
+  assert.match(output, /writes slowly/)
+  assert.match(output, /test timed out after 1000ms/)
+  assert.equal(await runningSleeps(client), 0)
+  assert.equal(await countPosts(name), 0)
 })
 
 test('names the command when the template is missing', async () => {
@@ -275,6 +436,15 @@ test('names the command when the template is missing', async () => {
 
   assert.equal(status, 1)
   assert.ok(stdout.includes('npm test -- tests/a.test.ts'), stdout)
+})
+
+test('names no file when Node runs all files in one process', async () => {
+  const { folder } = await project()
+
+  const { status, stdout } = await runNode(folder, ['--test', '--test-force-exit', '--test-isolation=none'])
+
+  assert.equal(status, 1)
+  assert.match(stdout, /Run: npm test$/m)
 })
 
 test('leaves a database alone that it did not make', async () => {

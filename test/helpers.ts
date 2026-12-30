@@ -84,13 +84,19 @@ export function temporaryFolder(files: Record<string, string> = {}): string {
 }
 
 /** The process gets no other variables, so the test runner in it does not take itself for a part of this test. */
-export async function runNode(folder: string, args: string[], env: Record<string, string | undefined> = {}) {
+export async function runNode(
+  folder: string,
+  args: string[],
+  env: Record<string, string | undefined> = {},
+  onOutput?: (text: string) => void,
+) {
   const child = spawn(process.execPath, args, {
     cwd: folder,
     env: { PATH: process.env.PATH, ...env },
-    timeout: 20_000,
+    timeout: 10_000,
     killSignal: 'SIGKILL',
   })
+  if (onOutput !== undefined) child.stdout.setEncoding('utf8').on('data', onOutput)
   const [stdout, stderr, [status]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, 'close')])
   return { status, stdout, stderr }
 }

@@ -1,6 +1,6 @@
 // Compiled and never run. An unused `@ts-expect-error` is an error itself, so the compiler checks both functions.
 import { factory, id, json, model, string } from '../../src/index.ts'
-import type { Json, Request } from '../../src/index.ts'
+import type { Json, Query, Request } from '../../src/index.ts'
 import { Post } from './post.ts'
 import { User } from './user.ts'
 
@@ -16,6 +16,14 @@ class Label extends model('labels', {
   anything: json(),
   secret: string().hidden(),
 }) {}
+
+function recent<M, R extends { createdAt: Date }>(query: Query<M, R>) {
+  return query.latest().limit(5)
+}
+
+function recentBy<M, R extends { createdAt: Date }>(query: Query<M, R>, column?: keyof R) {
+  return query.latest(column)
+}
 
 export async function valid(request: Request, plain: Post, user: User) {
   const post = await Post.query().with('user', 'editor').firstOrFail()
@@ -41,6 +49,12 @@ export async function valid(request: Request, plain: Post, user: User) {
     .orWhere((group) => group.where('id', 1))
   Post.query().whereHas('user', (author) => author.where('name', 'Taylor'))
   Post.query().whereHas('comments', (comment) => comment.whereHas('replies'))
+  Label.query().latest('id')
+  Post.query().latest()
+  Post.query().latest('id')
+  Post.query().latest(undefined)
+  recent(Post.query())
+  recentBy(Post.query(), 'id')
 
   const updated = await post.update({ title: 'b' })
   holds<Equal<typeof updated.user.value.name, string>>()
@@ -114,6 +128,8 @@ export async function invalid(request: Request, plain: Post, user: User, names: 
   Post.query().where('publishedAt', '<', null)
   // @ts-expect-error null in a list
   Post.query().where('publishedAt', 'in', [null])
+  // @ts-expect-error a model without createdAt needs the name of a column
+  Label.query().latest()
 
   // @ts-expect-error a required field is missing
   Post.create({ userId: 1, title: 'a' })

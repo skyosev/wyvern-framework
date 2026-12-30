@@ -19,8 +19,8 @@ const NAMES = ['create_users', 'create_posts', 'index_posts']
 const WAITING = 'Waiting for another migration to end.'
 const STACK_LINE = /^\s+at /m
 
-function migrateInProcess(url: string | undefined) {
-  return runNode(temporaryFolder(), [FIXTURE, 'migrate'], { DATABASE_URL: url })
+function migrateInProcess(url: string | undefined, onOutput?: (text: string) => void) {
+  return runNode(temporaryFolder(), [FIXTURE, 'migrate'], { DATABASE_URL: url }, onOutput)
 }
 
 async function migrate(url: string, migrations: Migration[]): Promise<string[]> {
@@ -84,9 +84,17 @@ test('changes nothing the second time', async () => {
 test('applies each migration once when two processes start together', async () => {
   const { url, client } = await ownDatabase()
 
-  const runs = await Promise.all([migrateInProcess(url), migrateInProcess(url)])
+  // The lock of `migrate`, held until both processes wait for it. Else one can end before the other starts.
+  await client.query('select pg_advisory_lock(7412)')
+  const outputs = ['', '']
+  const runs = Promise.all(outputs.map((_, i) => migrateInProcess(url, (text) => (outputs[i] += text))))
+  await eventually(() => outputs.every((output) => output.includes(`${WAITING}\n`)), 5000)
+  await client.query('select pg_advisory_unlock(7412)')
 
-  for (const { status, stderr } of runs) assert.equal(status, 0, stderr)
+  for (const { status, stdout, stderr } of await runs) {
+    assert.equal(status, 0, stderr)
+    assert.equal(stdout.split(WAITING).length - 1, 1, stdout)
+  }
   assert.deepEqual(await recordedNames(client), NAMES)
   assert.equal(await isValidIndex(client, 'posts_body'), true)
 })

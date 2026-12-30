@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { App } from './app.ts'
-import { connectionOptions, isUnderTest } from './database/connection.ts'
+import { connectionOptions, isProtected } from './database/connection.ts'
 import { db } from './database/db.ts'
 import { runMigrations } from './database/migrations.ts'
 import { prepareTestDatabases } from './database/test-databases.ts'
@@ -16,6 +16,9 @@ import { parseEnvText } from './settings.ts'
 
 const DEFAULT_COMMAND = 'serve'
 const TEST_FILES = 'tests/**/*.test.ts'
+const PATTERN_OPTIONS = ['--test-name-pattern', '--test-skip-pattern']
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+const LONGEST_STOP = 1000
 
 const commands = new Map<string, (app: App, args: string[]) => void | Promise<void>>([
   ['serve', serve],
@@ -57,8 +60,12 @@ async function serve(app: App): Promise<void> {
 }
 
 async function migrate(app: App): Promise<void> {
-  if (isUnderTest(app)) {
-    throw new CommandError('migrate cannot run in a test file. The test database already has the tables.')
+  if (isProtected(app)) {
+    throw new CommandError(
+      'migrate cannot run in a test file, because it would change the real database. ' +
+        'An ordinary test has the tables already. ' +
+        'For a test with usesRealDatabase, run node main.ts migrate before the tests.',
+    )
   }
   await runMigrations(app, connectionOptions(app), console.log)
 }
@@ -70,6 +77,11 @@ async function seedDatabase({ seed }: App): Promise<void> {
 }
 
 async function runTests(app: App, args: string[]): Promise<void> {
+  // Without the equals sign, the pattern would count as a test file.
+  const patternOption = args.find((arg) => PATTERN_OPTIONS.includes(arg))
+  if (patternOption !== undefined) {
+    throw new CommandError(`Give ${patternOption} its pattern after an equals sign, such as ${patternOption}=word.`)
+  }
   if (app.settings.databaseUrl !== undefined) await prepareTestDatabases(app)
 
   const options = args.filter((arg) => arg.startsWith('-'))
@@ -79,10 +91,41 @@ async function runTests(app: App, args: string[]): Promise<void> {
   const child = spawn(process.execPath, ['--test', '--test-force-exit', ...options, ...files], {
     cwd: app.system.root,
     stdio: 'inherit',
+    // A process group of its own, so that `endGroup` reaches every test file. Windows ends the tests with their runner,
+    // but only when they are not detached.
+    detached: process.platform !== 'win32',
   })
-  const [status] = await once(child, 'close')
-  // A signal that ended the tests leaves no status.
-  process.exitCode = status ?? 1
+  let limit: NodeJS.Timeout | undefined
+  // Except on Windows, Ctrl+C reaches only this process, and the tests would then run on. `on`, so that a second Ctrl+C
+  // does not end this process before the tests.
+  const stop = (signal: NodeJS.Signals) => {
+    child.kill(signal)
+    // With `--test-isolation=none`, a test that blocks also blocks the runner.
+    limit ??= setTimeout(() => endGroup(child.pid as number), LONGEST_STOP)
+  }
+  for (const signal of STOP_SIGNALS) process.on(signal, stop)
+  try {
+    const [status] = await once(child, 'close')
+    // A signal that ended the tests leaves no status.
+    process.exitCode = status ?? 1
+    if (limit !== undefined) {
+      clearTimeout(limit)
+      endGroup(child.pid as number)
+      process.exitCode = 1
+    }
+  } finally {
+    // `run` is public, and a process can call it more than once.
+    for (const signal of STOP_SIGNALS) process.off(signal, stop)
+  }
+}
+
+/** Node's test runner does not wait for a test file that handles the signal itself. */
+function endGroup(leader: number): void {
+  try {
+    process.kill(-leader, 'SIGKILL')
+  } catch {
+    // No process of the group is left. Windows has no groups, and always comes here.
+  }
 }
 
 function listRoutes(app: App): void {

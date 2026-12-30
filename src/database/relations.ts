@@ -58,9 +58,17 @@ export class Relation<T, R> {
     return this.#pick(await this.#rowsFor([this.#owner]))
   }
 
-  /** Reads the getter without a row. */
+  /** Reads the getter without a row, so a getter that is not a relationship can fail on the missing columns. */
   static linkOf(model: ModelDefinition, name: string): Link {
-    const relation: unknown = Object.create(model.prototype)[name]
+    let relation: unknown
+    try {
+      relation = Object.create(model.prototype)[name]
+    } catch (error) {
+      throw new Error(
+        `The getter "${name}" of ${model.name} failed without a row, so it cannot be used as a relationship.`,
+        { cause: error },
+      )
+    }
     if (!(relation instanceof Relation)) throw new Error(`${model.name} has no relationship "${name}".`)
     return relation.#link
   }

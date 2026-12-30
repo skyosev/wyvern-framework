@@ -590,6 +590,30 @@ test('runs every statement of a single connection in turn', async () => {
   assert.deepEqual(await names(), ['a', 'b', 'c'])
 })
 
+test('commits on a single connection after a query that nobody waits for', async () => {
+  const { app } = databaseApp(url, {
+    web(route) {
+      route
+        .get('/', async () => {
+          await db.sql`select pg_sleep(0.3)`
+          return new Response('ok')
+        })
+        .timeout(80)
+    },
+  })
+  const database = databaseOn(await connect(connectionOptions(app)), app.system.log)
+
+  await runInScope({ app, database }, () =>
+    db.transaction(async () => {
+      await put('a')
+      assert.equal((await send(app, '/')).status, 503)
+    }),
+  )
+  await database.close()
+
+  assert.deepEqual(await names(), ['a'])
+})
+
 test('does not collect listeners', async (t) => {
   const warnings: Error[] = []
   const keepWarning = (warning: Error) => warnings.push(warning)

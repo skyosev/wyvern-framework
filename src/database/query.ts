@@ -3,7 +3,7 @@ import type { RawBuilder } from 'kysely'
 import { abort } from '../errors.ts'
 import { currentScope, request } from '../scope.ts'
 import type { Scope } from '../scope.ts'
-import { columnList, columnName, modelFrom, parseWholeNumber, readInteger, writeValue } from './columns.ts'
+import { columnList, columnName, modelFrom, readInteger, writeValue } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
 import type { ModelClass, ModelDefinition } from './model.ts'
@@ -185,6 +185,9 @@ export class Query<M, R> extends Conditions<M, R> {
     return this
   }
 
+  // The compiler explains the last overload, so an unknown column gets an error about the column.
+  latest(this: Query<any, { createdAt: unknown }>, column?: keyof R): this
+  latest(column: keyof R): this
   latest(column: keyof R = 'createdAt' as keyof R): this {
     return this.orderBy(column, 'desc')
   }
@@ -305,4 +308,10 @@ function pageUrl(url: URL, page: number): string {
   const values = new URLSearchParams(url.searchParams)
   values.set('page', String(page))
   return `${url.pathname}?${values}`
+}
+
+/** Gives the whole number that a URL holds, when a `number` can hold it too. */
+export function parseWholeNumber(text: string): number | undefined {
+  const number = Number(text)
+  return /^\d+$/.test(text) && Number.isSafeInteger(number) ? number : undefined
 }
