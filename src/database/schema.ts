@@ -122,36 +122,34 @@ export const schema = {
   },
 }
 
-function assertKept(kind: 'table' | 'column' | 'index', name: string): void {
+function identifier(kind: 'table' | 'column' | 'index', name: string): RawBuilder<unknown> {
   if (Buffer.byteLength(name) > LONGEST_NAME) {
     throw new Error(`The ${kind} name "${name}" is longer than the ${LONGEST_NAME} bytes that Postgres keeps.`)
   }
+  return sql.id(name)
 }
 
 function createTable(table: string, columns: Column[]) {
-  assertKept('table', table)
-  for (const { name } of columns) assertKept('column', name)
-  return sql<Record<string, unknown>>`create table ${sql.id(table)} (${sql.join(columns.map(definitionOf))})`
+  const name = identifier('table', table)
+  return sql<Record<string, unknown>>`create table ${name} (${sql.join(columns.map(definitionOf))})`
 }
 
 function definitionOf({ name, type, isNullable, default: value, references }: Column): RawBuilder<unknown> {
-  const parts = [sql.id(name), sql.raw(type)]
+  const parts = [identifier('column', name), sql.raw(type)]
   if (!isNullable) parts.push(sql`not null`)
   if (value !== undefined) {
     // Postgres accepts no parameters here.
     parts.push(sql`default ${value === CURRENT_TIMESTAMP ? sql`current_timestamp` : sql.lit(value)}`)
   }
   if (references !== undefined) {
-    assertKept('table', references.table)
-    parts.push(sql`references ${sql.id(references.table)} (${sql.id('id')})`)
+    parts.push(sql`references ${identifier('table', references.table)} (${sql.id('id')})`)
     if (references.onDelete !== undefined) parts.push(sql`on delete ${sql.raw(references.onDelete)}`)
   }
   return sql.join(parts, sql` `)
 }
 
 function createIndex(table: string, column: string, kind: IndexKind) {
-  const name = `${table}_${column}_${kind}`
-  assertKept('index', name)
+  const name = identifier('index', `${table}_${column}_${kind}`)
   const create = sql.raw(kind === 'unique' ? 'create unique index' : 'create index')
-  return sql<Record<string, unknown>>`${create} ${sql.id(name)} on ${sql.id(table)} (${sql.id(column)})`
+  return sql<Record<string, unknown>>`${create} ${name} on ${sql.id(table)} (${sql.id(column)})`
 }

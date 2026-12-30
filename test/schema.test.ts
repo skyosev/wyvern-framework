@@ -27,6 +27,14 @@ async function indexesOf(table: string): Promise<Record<string, string>> {
   return Object.fromEntries(rows.map(({ indexname, indexdef }) => [indexname, indexdef]))
 }
 
+async function assertRefusesName(name: string, ...[table, define]: Parameters<typeof schema.create>): Promise<void> {
+  const error = await errorOf(inCommand(app, () => schema.create(table, define)))
+
+  assert.ok(error.message.includes(name), error.message)
+  assert.match(error.message, /\b63\b/)
+  assert.deepEqual(await columnsOf(table), [])
+}
+
 test('creates every type of column', async () => {
   await inCommand(app, () =>
     schema.create('things', (table) => {
@@ -146,27 +154,15 @@ test('adds a foreign key', async () => {
 test('refuses a name that Postgres would cut off', async () => {
   const column = 'c'.repeat(64 - 'posts__index'.length)
 
-  const error = await errorOf(
-    inCommand(app, () =>
-      schema.create('posts', (table) => {
-        table.text(column).index()
-      }),
-    ),
-  )
-
-  assert.ok(error.message.includes(`posts_${column}_index`), error.message)
-  assert.match(error.message, /\b63\b/)
-  assert.deepEqual(await columnsOf('posts'), [])
+  await assertRefusesName(`posts_${column}_index`, 'posts', (table) => {
+    table.text(column).index()
+  })
 })
 
 test('refuses a table name that Postgres would cut off', async () => {
   // 'é' is one letter of two bytes, and Postgres counts bytes.
   for (const table of ['t'.repeat(64), 'é'.repeat(32)]) {
-    const error = await errorOf(inCommand(app, () => schema.create(table, (columns) => columns.id())))
-
-    assert.ok(error.message.includes(table), error.message)
-    assert.match(error.message, /\b63\b/)
-    assert.deepEqual(await columnsOf(table), [])
+    await assertRefusesName(table, table, (columns) => columns.id())
   }
 })
 
@@ -176,23 +172,13 @@ test('refuses the name of a referenced table that Postgres would cut off', async
 
   // Postgres would cut the longer name down to the name of this table, and reference it.
   const referenced = `${table}_other`
-  const error = await errorOf(
-    inCommand(app, () => schema.create('posts', (columns) => columns.bigint('other_id').references(referenced))),
-  )
-
-  assert.ok(error.message.includes(referenced), error.message)
-  assert.match(error.message, /\b63\b/)
-  assert.deepEqual(await columnsOf('posts'), [])
+  await assertRefusesName(referenced, 'posts', (columns) => columns.bigint('other_id').references(referenced))
 })
 
 test('refuses a column name that Postgres would cut off', async () => {
   const column = 'c'.repeat(64)
 
-  const error = await errorOf(inCommand(app, () => schema.create('posts', (table) => table.text(column))))
-
-  assert.ok(error.message.includes(column), error.message)
-  assert.match(error.message, /\b63\b/)
-  assert.deepEqual(await columnsOf('posts'), [])
+  await assertRefusesName(column, 'posts', (table) => table.text(column))
 })
 
 test('keeps the longest names', async () => {
