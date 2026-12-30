@@ -170,6 +170,21 @@ test('refuses a table name that Postgres would cut off', async () => {
   }
 })
 
+test('refuses the name of a referenced table that Postgres would cut off', async () => {
+  const table = 't'.repeat(63)
+  await inCommand(app, () => schema.create(table, (columns) => columns.id()))
+
+  // Postgres would cut the longer name down to the name of this table, and reference it.
+  const referenced = `${table}_other`
+  const error = await errorOf(
+    inCommand(app, () => schema.create('posts', (columns) => columns.bigint('other_id').references(referenced))),
+  )
+
+  assert.ok(error.message.includes(referenced), error.message)
+  assert.match(error.message, /\b63\b/)
+  assert.deepEqual(await columnsOf('posts'), [])
+})
+
 test('refuses a column name that Postgres would cut off', async () => {
   const column = 'c'.repeat(64)
 

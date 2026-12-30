@@ -142,6 +142,7 @@ function definitionOf({ name, type, isNullable, default: value, references }: Co
     parts.push(sql`default ${value === CURRENT_TIMESTAMP ? sql`current_timestamp` : sql.lit(value)}`)
   }
   if (references !== undefined) {
+    assertKept('table', references.table)
     parts.push(sql`references ${sql.id(references.table)} (${sql.id('id')})`)
     if (references.onDelete !== undefined) parts.push(sql`on delete ${sql.raw(references.onDelete)}`)
   }
