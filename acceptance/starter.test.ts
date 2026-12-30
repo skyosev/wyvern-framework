@@ -209,9 +209,14 @@ const name = (await postPage())[0]!.comments.value[0]!.user.value.name
 holds<Equal<typeof name, string>>()
 `,
     )
-    const checked = ['--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck', '--target', 'esnext']
-    const resolved = ['--module', 'nodenext', '--types', 'node', 'caller.ts']
-    await mustRun(caller, join(copy, 'node_modules/.bin/tsc'), [...checked, ...resolved])
+    const compilerArguments = [
+      '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck',
+      '--target', 'esnext',
+      '--module', 'nodenext',
+      '--types', 'node',
+      'caller.ts',
+    ]
+    await mustRun(caller, join(copy, 'node_modules/.bin/tsc'), compilerArguments)
 
     // An application may check the declarations of its packages too. Other packages can have errors of their own there.
     const libraryCheck = ['exec', '--', 'tsc', '-p', 'tsconfig.server.json', '--skipLibCheck', 'false']

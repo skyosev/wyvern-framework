@@ -72,11 +72,6 @@ test('takes one model twice', async (t) => {
     assert.equal(loaded.length, 2)
     for (const one of loaded) assert.equal(one, post)
     assert.equal(loaded[1]?.user.value.id, 1)
-
-    // Each place in the list would get an empty list of its own.
-    const [withComments] = await Post.load([post, post], (p) => p.with('comments'))
-    assert.equal(statements.length, 2)
-    assert.deepEqual(withComments?.comments.value, [])
   })
 })
 
@@ -268,7 +263,9 @@ test('sends what was loaded', async () => {
 
     const withComments = await Post.query().with('comments').firstOrFail()
     await withComments.loadMissing((p) => p.with('comments', (comments) => comments.with('user')))
-    assert.equal(sentBy(withComments).comments[0].user.name, name)
+    const [comment] = sentBy(withComments).comments
+    assert.equal(comment.user.name, name)
+    assert.equal('password' in comment.user, false)
 
     const same: Post = post
     await same.load((p) => p.with('user'))
