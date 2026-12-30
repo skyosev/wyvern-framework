@@ -185,8 +185,11 @@ export class Query<M, R> extends Conditions<M, R> {
     return this
   }
 
-  latest(...[column]: 'createdAt' extends keyof R ? [column?: keyof R] : [column: keyof R]): this {
-    return this.orderBy(column ?? ('createdAt' as keyof R), 'desc')
+  // The compiler explains the last overload, so an unknown column gets an error about the column.
+  latest(this: Query<any, { createdAt: unknown }>, column?: keyof R): this
+  latest(column: keyof R): this
+  latest(column: keyof R = 'createdAt' as keyof R): this {
+    return this.orderBy(column, 'desc')
   }
 
   limit(count: number): this {
