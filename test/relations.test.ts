@@ -138,7 +138,7 @@ test('names a getter that is not a relationship', async () => {
 
     for (const read of reads) {
       assert.throws(read, (error: Error) => {
-        assert.equal(error.message, 'User has no relationship "initials".')
+        assert.equal(error.message, 'The getter "initials" of User failed without a row, so it cannot be used as a relationship.')
         assert.ok(error.cause instanceof TypeError)
         return true
       })
