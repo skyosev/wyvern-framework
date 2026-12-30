@@ -242,6 +242,30 @@ test('filters and orders by a join column', async () => {
   })
 })
 
+test('reads only links with the fixed values', async () => {
+  await inCommand(app, async () => {
+    const user = await addUserAndRoles()
+    await addUser()
+    await link(1, 1, 'owner')
+    await link(1, 3, 'member')
+    await link(2, 1, 'member')
+
+    const users = () => User.query().orderBy('id')
+    const loaded = await users().with('ownedRoles').get()
+    const counted = await users().withCount('ownedRoles').get()
+    const found = {
+      get: idsOf(await user.ownedRoles.get()),
+      with: loaded.map(({ ownedRoles }) => idsOf(ownedRoles.value)),
+      count: await user.ownedRoles.query().count(),
+      withCount: counted.map(({ ownedRolesCount }) => ownedRolesCount),
+      whereHas: idsOf(await users().whereHas('ownedRoles').get()),
+    }
+
+    // One comparison, so that a failure shows every use that is wrong.
+    assert.deepEqual(found, { get: [1], with: [[1], []], count: 1, withCount: [1, 0], whereHas: [1] })
+  })
+})
+
 test('gives one page of the related rows', async () => {
   await inCommand(app, async () => {
     const user = await addUserAndRoles()
@@ -493,6 +517,28 @@ test('updates the links with equal values in one statement', async (t) => {
 
     assert.equal(statements.filter((text) => text.includes('update "role_user"')).length, 2)
     assert.deepEqual(await linksOf(1), ['1 owner', '2 member', '3 owner'])
+  })
+})
+
+test('keeps values apart that JSON writes alike', async () => {
+  await inCommand(app, async () => {
+    await addUserAndRoles()
+    const member = await Member.findOrFail(1)
+    await client.query(`
+      insert into stamped (user_id, role_id, level) select 1, role_id, 'member' from generate_series(1, 3) as role_id
+    `)
+
+    // `pg` reads the infinite times of Postgres as numbers, although the type says `Date`.
+    const infinite = (value: number) => value as unknown as Date
+    const changes = await member.stampedRoles.attachMissing([
+      { roleId: 1, level: 'member', updatedAt: infinite(Infinity) },
+      { roleId: 2, level: 'member', updatedAt: null },
+      { roleId: 3, level: 'member', updatedAt: infinite(-Infinity) },
+    ])
+
+    assert.deepEqual(changes.updated, [1, 2, 3])
+    const { rows } = await client.query('select updated_at::text as time from stamped order by role_id')
+    assert.deepEqual(rows.map(({ time }) => time), ['infinity', null, '-infinity'])
   })
 })
 

@@ -156,7 +156,7 @@ post.comments.value[0]?.user.value.name
 ```
 
 - `limit` counts for each post, and not for all posts together.
-- A callback must return the query that it gets.
+- A callback must return the query that it gets. This query only says what to load, so it cannot run by itself: `comments.get()` in the callback fails.
 - When the key of a `belongsTo` cannot be `null`, its callback only loads: a condition could leave out a user that the type promises. Use `filtered` there.
 
 `load` loads into models that you already have. `loadMissing` skips what is loaded, at each level:
@@ -262,11 +262,12 @@ await user.roles.sync([{ roleId: 1, level: 'owner' }, { roleId: 2, level: 'membe
 await post.tags.sync([1, 2]) // ids are enough when the join table has no other required column
 ```
 
-`Changes` is `{ attached, detached, updated }`, with the ids.
+- `Changes` is `{ attached, detached, updated }`, with the ids. `updated` lists only links that got values, so it is empty for ids alone.
+- Writes through `ownedRoles` touch only `owner` links. When role 3 is linked as `member`, `user.ownedRoles.sync([3])` fails with a unique violation. `user.roles.updateJoin(3, { level: 'owner' })` changes that link.
 
-**The join table needs a unique index over what makes one link:** `table.unique(['user_id', 'role_id'])` in its migration. Without it, two calls at once can link a pair twice. A type column belongs in the index too, but `level` does not: a user has a role once.
+**The join table needs a unique index over what makes one link:** `table.unique(['user_id', 'role_id'])` in its migration. `attach` notices an existing link only by this index: without it, a second `attach` links the pair twice. `attachMissing`, `sync` and `toggle` look for the link first, but two calls at once can still link a pair twice. A type column belongs in the index too, but `level` does not: a user has a role once.
 
-`sync` and `toggle` for one owner run one after another. `attach`, `attachMissing`, your own SQL and calls from the other side do not wait for them, so a role that is attached during a `sync` can stay. This needs the isolation level Read Committed, which is the default.
+`sync` and `toggle` for one owner run one after another. `attach`, `attachMissing`, your own SQL and calls from the other side do not wait for them, so a role that is attached during a `sync` can stay. Calls that do not wait, such as two from both sides at once, can end with a deadlock error for one of them, which then changes nothing. The order of `sync` and `toggle` needs the isolation level Read Committed, which is the default.
 
 ## Commands
 

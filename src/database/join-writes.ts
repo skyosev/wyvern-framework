@@ -124,7 +124,8 @@ export class Links {
       }
       items.set(item.id, item)
     }
-    return [...items.values()]
+    // Two calls that insert the same links in opposite order would wait for each other, and Postgres would stop one.
+    return [...items.values()].sort((a, b) => a.id - b.id)
   }
 
   #itemOf(method: string, given: unknown): Item {
@@ -185,7 +186,11 @@ export class Links {
   async #writeExisting(items: readonly Item[]): Promise<{ found: Set<number>; updated: number[] }> {
     const found = new Set<number>()
     const updated: number[] = []
-    for (const group of Map.groupBy(items, ({ values }) => JSON.stringify([...values])).values()) {
+    // JSON would write an infinite time as `null`, and one of the two would then be stored for both.
+    const keepInfinite = (_: string, value: unknown) =>
+      typeof value === 'number' && !Number.isFinite(value) ? String(value) : value
+    const groups = Map.groupBy(items, ({ values }) => JSON.stringify([...values], keepInfinite))
+    for (const group of groups.values()) {
       const { values } = group[0]!
       const hasValues = values.size > 0
       const links = this.#where('= any', group.map(({ id }) => id))

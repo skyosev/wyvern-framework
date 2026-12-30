@@ -107,6 +107,26 @@ test('writes the given level over another writer', LIMIT, async () => {
   })
 })
 
+test('adds links in one order, so that two writers do not block each other', LIMIT, async () => {
+  const insert = "insert into role_user (user_id, role_id, level, created_at) values (1, $1, 'member', now())"
+  const linkOnTheOtherConnection = (roleId: number) => client.query(insert, [roleId])
+
+  await inCommand(app, async () => {
+    await client.query('begin')
+    await linkOnTheOtherConnection(1)
+    const written = user.roles.attachMissing([{ roleId: 3, level: 'owner' }, { roleId: 1, level: 'owner' }])
+    // The test looks at the error only after the commit.
+    written.catch(() => {})
+    await untilWaiting(client, /insert into "role_user"/)
+    // If the waiting call had added role 3 before role 1, each of the two would now wait for the other.
+    await linkOnTheOtherConnection(3)
+    await client.query('commit')
+
+    assert.deepEqual(await written, { attached: [], detached: [], updated: [1, 3] })
+    assert.deepEqual(await linksOfUser(), ['1 owner', '3 owner'])
+  })
+})
+
 test('changes nothing when the last insert fails', LIMIT, async () => {
   await inCommand(app, async () => {
     await user.roles.attach({ roleId: 1, level: 'member' })
