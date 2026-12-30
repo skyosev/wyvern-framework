@@ -3,6 +3,7 @@ import { AsyncResource } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { beforeEach, test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import type { App } from '../src/app.ts'
 import { db } from '../src/database/db.ts'
 import type { Handler } from '../src/routing.ts'
 import { runInScope } from '../src/scope.ts'
@@ -37,6 +38,16 @@ async function assertStopsWithin(milliseconds: number, answer: Promise<Response>
   assert.equal((await answer).status, 503)
   const duration = performance.now() - begin
   assert.ok(duration < milliseconds, `The answer took ${duration} ms.`)
+}
+
+/** Writes a row in a transaction, and then sends a request there that passes its deadline. */
+async function timeOutInTransaction(app: App): Promise<void> {
+  await runInScope({ app }, () =>
+    db.transaction(async () => {
+      await put('a')
+      assert.equal((await send(app, '/')).status, 503)
+    }),
+  )
 }
 
 const hasNoSleep = async () => (await runningSleeps(client)) === 0
@@ -244,13 +255,7 @@ test('names the cancelled query that ended a transaction', async () => {
     return new Response('ok')
   })
 
-  const outer = runInScope({ app }, () =>
-    db.transaction(async () => {
-      await put('a')
-      assert.equal((await send(app, '/')).status, 503)
-    }),
-  )
-  const error = await errorOf(outer)
+  const error = await errorOf(timeOutInTransaction(app))
 
   assert.equal(error.message, 'A query in this transaction failed, so Postgres saves none of its writes.')
   assert.equal(error.cause.status, 503)
@@ -263,12 +268,7 @@ test('commits around a request that lost its own transaction', async () => {
     return new Response('ok')
   })
 
-  await runInScope({ app }, () =>
-    db.transaction(async () => {
-      await put('a')
-      assert.equal((await send(app, '/')).status, 503)
-    }),
-  )
+  await timeOutInTransaction(app)
 
   assert.deepEqual(await names(), ['a'])
 })
@@ -301,12 +301,7 @@ test('commits when the log of a timeout tries a query', async () => {
     audit = errorOf(put('audit'))
   }
 
-  await runInScope({ app }, () =>
-    db.transaction(async () => {
-      await put('a')
-      assert.equal((await send(app, '/')).status, 503)
-    }),
-  )
+  await timeOutInTransaction(app)
 
   assert.equal((await audit)?.message, 'Service Unavailable')
   assert.deepEqual(await names(), ['a'])
