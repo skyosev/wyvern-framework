@@ -218,6 +218,7 @@ await User.query().whereCount('posts', '>=', 3).get()
 
 - The property is a part of the model and of its JSON.
 - The sum and the average of a `decimal` column are text, so that no digit is lost.
+- `withMin` and `withMax` fail on a `string()` column that is a `uuid` in the database, because Postgres has no `min` and `max` for it.
 - In an order by such a property, `null` comes last in both directions.
 - `load` counts again. `loadMissing` keeps a count that is there.
 

@@ -21,12 +21,14 @@ interface Assignment {
 /** What a call has read, and not yet put into the models. */
 interface Plan {
   readonly assignments: Assignment[]
-  /**
-   * By model and name: the value of a relationship, or the source of an aggregate. A model can appear twice in one
-   * call: as a category, and as the child of another one.
-   */
-  readonly values: Map<StoredModel, Map<string, unknown>>
+  /** The values of the relationships. */
+  readonly values: Planned<unknown>
+  /** The sources of the aggregates. */
+  readonly sources: Planned<string>
 }
+
+/** By model and name. A model can appear twice in one call: as a category, and as the child of another one. */
+type Planned<V> = Map<StoredModel, Map<string, V>>
 
 interface Sent {
   /** The source of each property, such as `posts.votes`. */
@@ -35,23 +37,26 @@ interface Sent {
 
 const sent = new WeakMap<object, Sent>()
 
-/** What JSON gets beside the visible columns and the loaded relationships. */
+/**
+ * What JSON gets beside the visible columns and the loaded relationships.
+ * Only for reading, because a model without an entry gets one that is not kept. `setAggregate` adds to it.
+ */
 export function sentWith(model: object): Sent {
-  const found = sent.get(model) ?? { aggregates: new Map() }
-  sent.set(model, found)
-  return found
+  return sent.get(model) ?? { aggregates: new Map() }
 }
 
 export function setAggregate(model: StoredModel, name: string, value: unknown, source: string): void {
   model[name] = value
-  sentWith(model).aggregates.set(name, source)
+  const known = sentWith(model)
+  known.aggregates.set(name, source)
+  if (!sent.has(model)) sent.set(model, known)
 }
 
 /**
  * Runs one query for each relationship, for all models together, and one for all aggregates of a level. The loaded
  * relationship then hides the getter.
- * `all` throws for a relationship that is loaded and counts again, `missing` skips what is there. Below the first
- * level, it is always `missing`.
+ * `all` throws for a relationship that is loaded. It computes every aggregate again, also one that is there.
+ * `missing` skips what is there. Below the first level, it is always `missing`.
  */
 export async function loadInto(
   models: readonly object[],
@@ -61,7 +66,7 @@ export async function loadInto(
   const owners = [...new Set(models)] as StoredModel[]
   if (mode === 'all') refuseLoaded(owners, query)
 
-  const plan: Plan = { assignments: [], values: new Map() }
+  const plan: Plan = { assignments: [], values: new Map(), sources: new Map() }
   await planLoads(owners, query, mode, plan)
   // Without an `await` from here on, no other call can load in between.
   for (const { check } of plan.assignments) check()
@@ -134,7 +139,7 @@ async function planAggregates(
         }
       },
     })
-    for (const [name, { source }] of aggregates) notePlanned(owner, name, source, plan)
+    for (const [name, { source }] of aggregates) notePlanned(plan.sources, owner, name, source)
   }
 }
 
@@ -151,8 +156,8 @@ function refuseOtherSource(
 }
 
 /** Undefined when the aggregate is neither loaded nor planned. */
-function sourceOf(owner: StoredModel, name: string, plan: Plan): unknown {
-  return sentWith(owner).aggregates.get(name) ?? plan.values.get(owner)?.get(name)
+function sourceOf(owner: StoredModel, name: string, plan: Plan): string | undefined {
+  return sentWith(owner).aggregates.get(name) ?? plan.sources.get(owner)?.get(name)
 }
 
 /** Undefined when the relationship is neither loaded nor planned. */
@@ -163,7 +168,7 @@ function valueOf(owner: StoredModel, name: string, plan: Plan): unknown {
 }
 
 function planValue(owner: StoredModel, name: string, value: unknown, plan: Plan): void {
-  notePlanned(owner, name, value, plan)
+  notePlanned(plan.values, owner, name, value)
   // Read here and not in `apply`, because the getter is code of the author and can throw.
   const relation = owner[name] as object
   plan.assignments.push({
@@ -178,9 +183,9 @@ function planValue(owner: StoredModel, name: string, value: unknown, plan: Plan)
   })
 }
 
-function notePlanned(owner: StoredModel, name: string, value: unknown, plan: Plan): void {
-  const values = plan.values.get(owner) ?? new Map<string, unknown>()
-  plan.values.set(owner, values.set(name, value))
+function notePlanned<V>(planned: Planned<V>, owner: StoredModel, name: string, value: V): void {
+  const known = planned.get(owner) ?? new Map<string, V>()
+  planned.set(owner, known.set(name, value))
 }
 
 export async function readOne(owner: StoredModel, declaration: Declaration): Promise<unknown> {

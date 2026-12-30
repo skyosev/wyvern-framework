@@ -453,6 +453,13 @@ test('filters by the absence of rows', async () => {
       .get()
     assert.deepEqual(idsOf(withVote), [1])
     assert.deepEqual(idsOf(withoutVote), [2, 3])
+
+    const firstOrWithoutPosts = User.query().where('id', 1).orWhere((u) => u.whereDoesntHave('posts'))
+    assert.deepEqual(idsOf(await firstOrWithoutPosts.orderBy('id').get()), [1, 2])
+    const ofUsersWithoutVote = Post.query().whereHas('user', (u) =>
+      u.whereDoesntHave('posts', (posts) => posts.where('votes', 1)),
+    )
+    assert.deepEqual(idsOf(await ofUsersWithoutVote.get()), [4])
   })
 })
 
