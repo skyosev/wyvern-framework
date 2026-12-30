@@ -122,7 +122,7 @@ For an application with folders, relationships, factories and tests, copy the [s
   ```
 
 - **The types know what you loaded.** A relationship is a getter on the model, and `with` loads it. After `Post.query().with('user')`, `post.user.value` is a `User`. Without `with('user')`, the compiler refuses `.value`.
-- **Tests use a real database.** Each test file gets its own copy of a migrated Postgres database, and each test is rolled back. In a test file that calls `createTest`, no application reaches its own database by accident. A test that needs it says so: `createTest(app, { usesRealDatabase: true })`. Such a test gets no copy, and nothing is rolled back.
+- **Tests use a real database.** Each test file gets its own copy of a migrated Postgres database, and each test is rolled back. Once a test file has called `createTest`, no application reaches its own database by accident. A test that needs it says so: `createTest(app, { usesRealDatabase: true })`. Such a test gets no copy, and nothing is rolled back.
 - **Every route has a time limit.** The default is 30 seconds. When it is over, the visitor gets a 503, Postgres is told to cancel the running query, and later queries of that request fail.
 
 ### When to use something else
