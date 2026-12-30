@@ -382,3 +382,17 @@ test('names the commands after an unknown one', async (t) => {
     assert.ok(output.stderr.includes(`The commands are: ${commands.join(', ')}.`), output.stderr)
   }
 })
+
+test('asks for an equals sign before a pattern', async (t) => {
+  const files = { 'tests/a.test.ts': "import { test } from 'node:test'\ntest('foo', () => {})" }
+  for (const [option, args] of Object.entries({
+    '--test-name-pattern': ['--test-name-pattern', 'foo'],
+    '--test-skip-pattern': ['tests/a.test.ts', '--test-skip-pattern', 'foo'],
+  })) {
+    const { exited, output } = start(t, ['test', ...args], { files })
+
+    assert.equal((await exited).status, 1)
+    assert.equal(output.stderr, `Give ${option} its pattern after an equals sign, such as ${option}=word.\n`)
+    assert.equal(output.stdout, '')
+  }
+})

@@ -16,6 +16,7 @@ import { parseEnvText } from './settings.ts'
 
 const DEFAULT_COMMAND = 'serve'
 const TEST_FILES = 'tests/**/*.test.ts'
+const PATTERN_OPTIONS = ['--test-name-pattern', '--test-skip-pattern']
 
 const commands = new Map<string, (app: App, args: string[]) => void | Promise<void>>([
   ['serve', serve],
@@ -73,6 +74,11 @@ async function seedDatabase({ seed }: App): Promise<void> {
 }
 
 async function runTests(app: App, args: string[]): Promise<void> {
+  // Without the equals sign, the pattern would count as a test file.
+  const patternOption = args.find((arg) => PATTERN_OPTIONS.includes(arg))
+  if (patternOption !== undefined) {
+    throw new CommandError(`Give ${patternOption} its pattern after an equals sign, such as ${patternOption}=word.`)
+  }
   if (app.settings.databaseUrl !== undefined) await prepareTestDatabases(app)
 
   const options = args.filter((arg) => arg.startsWith('-'))
