@@ -19,6 +19,12 @@ interface Column {
   indexes: IndexKind[]
 }
 
+interface Index {
+  columns: readonly string[]
+  kind: IndexKind
+  name?: string | undefined
+}
+
 export class TableColumn {
   readonly #column: Column
 
@@ -54,9 +60,11 @@ export class TableColumn {
 
 export class Table {
   readonly #columns: Column[]
+  readonly #indexes: Index[]
 
-  constructor(columns: Column[]) {
+  constructor(columns: Column[], indexes: Index[]) {
     this.#columns = columns
+    this.#indexes = indexes
   }
 
   id(): void {
@@ -101,6 +109,19 @@ export class Table {
     }
   }
 
+  unique(columns: readonly string[], options: { name?: string } = {}): void {
+    this.#addIndex(columns, 'unique', options.name)
+  }
+
+  index(columns: readonly string[], options: { name?: string } = {}): void {
+    this.#addIndex(columns, 'index', options.name)
+  }
+
+  #addIndex(columns: readonly string[], kind: IndexKind, name: string | undefined): void {
+    if (columns.length === 0) throw new Error('An index needs at least one column.')
+    this.#indexes.push({ columns, kind, name })
+  }
+
   #add(name: string, type: string, defaultValue?: Column['default']): TableColumn {
     const column: Column = { name, type, isNullable: false, indexes: [] }
     if (defaultValue !== undefined) column.default = defaultValue
@@ -112,11 +133,13 @@ export class Table {
 export const schema = {
   async create(table: string, define: (table: Table) => void): Promise<void> {
     const columns: Column[] = []
-    define(new Table(columns))
+    const indexes: Index[] = []
+    define(new Table(columns, indexes))
     // All are built before the first one runs, so that a refused name leaves no table behind.
     const statements = [
       createTable(table, columns),
-      ...columns.flatMap((column) => column.indexes.map((kind) => createIndex(table, column.name, kind))),
+      ...columns.flatMap(({ name, indexes }) => indexes.map((kind) => createIndex(table, { columns: [name], kind }))),
+      ...indexes.map((index) => createIndex(table, index)),
     ]
     for (const statement of statements) await currentDatabase().run(statement)
   },
@@ -148,8 +171,8 @@ function definitionOf({ name, type, isNullable, default: value, references }: Co
   return sql.join(parts, sql` `)
 }
 
-function createIndex(table: string, column: string, kind: IndexKind) {
-  const name = identifier('index', `${table}_${column}_${kind}`)
+function createIndex(table: string, { columns, kind, name = `${table}_${columns.join('_')}_${kind}` }: Index) {
   const create = sql.raw(kind === 'unique' ? 'create unique index' : 'create index')
-  return sql<Record<string, unknown>>`${create} ${name} on ${sql.id(table)} (${sql.id(column)})`
+  const names = sql.join(columns.map((column) => sql.id(column)))
+  return sql<Record<string, unknown>>`${create} ${identifier('index', name)} on ${sql.id(table)} (${names})`
 }
