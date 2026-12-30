@@ -1,6 +1,6 @@
 // Compiled and never run. An expected error that does not come is an error too, so the compiler checks both functions.
 import type { Json, Request } from '../../src/index.ts'
-import { Comment, Owner, Post, User } from './blog.ts'
+import { Comment, Owner, Post, Role, roleUser, Tag, User } from './blog.ts'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 type IsAny<T> = 0 extends 1 & T ? true : false
@@ -9,10 +9,10 @@ function holds<_T extends true>(): void {}
 
 declare const letters: Owner['letters']
 
-export async function valid(request: Request, post: Post, user: User, flag: boolean) {
+export async function valid(request: Request, post: Post, user: User, tag: Tag, role: Role, flag: boolean) {
   // nested, filtered, ordered, limited
   const page = await Post.query()
-    .with('user')
+    .with('user', 'tags')
     .with('comments', (comments) => comments.where('approved', true).latest().limit(3).with('user'))
     .firstOrFail()
   holds<Equal<typeof page.user.value.name, string>>()
@@ -22,12 +22,15 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   const sent = {} as Json<typeof page>
   holds<Equal<(typeof sent.comments)[number]['user']['name'], string>>()
   holds<Equal<(typeof sent.comments)[number]['commentableType'], 'post' | 'video'>>()
+  holds<Equal<(typeof sent.tags)[number], Readonly<{ id: number; name: string }>>>()
 
   const deep = await User.query()
-    .with('posts', (posts) => posts.with('comments', (comments) => comments.with('user', (u) => u.with('letters'))))
+    .with('posts', (posts) => posts.with('comments', (comments) => comments.with('user', (u) => u.with('roles'))))
     .firstOrFail()
-  const deepest = deep.posts.value[0]!.comments.value[0]!.user.value.letters.value
-  holds<Equal<(typeof deepest)[number]['authorEmail'], string>>()
+  const deepest = deep.posts.value[0]!.comments.value[0]!.user.value.roles.value
+  holds<Equal<(typeof deepest)[number]['join']['level'], 'owner' | 'member'>>()
+  const edited = await Post.query().with('editor', (editor) => editor.with('roles')).firstOrFail()
+  holds<Equal<null extends typeof edited.editor.value ? true : false, true>>()
 
   const example = await Post.query()
     .with('user')
@@ -45,12 +48,12 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   const filtered = await Post.query()
     .with('taylor')
     .with('editor', (editor) => editor.where('name', 'a').with('posts'))
-    .with('user', (author) => author.with('posts').withCount('posts'))
+    .with('user', (author) => author.with('roles').withCount('posts'))
     .firstOrFail()
   holds<Equal<null extends typeof filtered.taylor.value ? true : false, true>>()
   holds<Equal<null extends typeof filtered.editor.value ? true : false, true>>()
   filtered.editor.value?.posts.value
-  filtered.user.value.posts.value
+  filtered.user.value.roles.value
   holds<Equal<typeof filtered.user.value.postsCount, number>>()
   holds<Equal<Awaited<ReturnType<typeof post.taylor.get>>, User | null>>()
 
@@ -69,8 +72,45 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   await user.posts.query().where('publishedAt', null).latest().paginate()
   user.posts.query().where('votes', 1).orWhere('votes', 2)
   await request.model(user.posts.query())
-  const nested = await request.model(user.posts.query().with('comments'))
-  holds<Equal<IsAny<typeof nested.comments.value>, false>>()
+  const nested = await request.model(user.latestPost.query().with('tags'))
+  holds<Equal<typeof nested.tags.value, Tag[]>>()
+
+  // join rows
+  const withRoles = await User.query()
+    .with('roles', (roles) => roles.where('join.level', 'owner').latest('join.createdAt'))
+    .firstOrFail()
+  const [first] = withRoles.roles.value
+  holds<Equal<NonNullable<typeof first>['join']['level'], 'owner' | 'member'>>()
+  interface SentRole {
+    readonly id: number
+    readonly name: string
+    join: Readonly<{ level: 'owner' | 'member'; createdAt: string }>
+  }
+  holds<Equal<Json<NonNullable<typeof first>>, { [K in keyof SentRole]: SentRole[K] }>>()
+  await User.query()
+    .with('roles', (roles) => roles.where('join.level', 'owner').latest('join.createdAt'))
+    .get()
+  await User.query()
+    .whereHas('roles', (roles) => roles.where('join.level', 'owner').where('name', 'billing'))
+    .get()
+  await post.tags.attach(tag)
+  await post.tags.attach([1, 2])
+  await post.tags.sync([1, 2])
+  await user.roles.attach({ roleId: role.id, level: 'owner' })
+  await user.roles.sync([{ roleId: 1, level: 'owner' }, { roleId: 2, level: 'member' }])
+  await user.roles.updateJoin(role, { level: 'member' })
+  await user.ownedRoles.attach(role)
+  await user.ownedRoles.create({ name: 'Billing' })
+  await post.labels.sync([1])
+  await post.tags.create({ name: 'Go' })
+  const billing = await user.roles.create({ name: 'Billing' }, { level: 'owner' })
+  billing.join.createdAt
+
+  // a join row whose other columns are hidden is not sent
+  const owner = await Owner.query().with('pairs').firstOrFail()
+  owner.pairs.value[0]!.join.secret
+  const sentOwner = {} as Json<typeof owner>
+  holds<Equal<'join' extends keyof (typeof sentOwner.pairs)[number] ? true : false, false>>()
 
   // create through a relationship
   const created = await post.comments.create({ body: 'a', userId: 1 })
@@ -85,7 +125,7 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
 
   // a callback that loads more in only one branch promises no more than both branches
   const maybe = await Post.query()
-    .with('user', (u) => (flag ? u.with('posts') : u))
+    .with('user', (u) => (flag ? u.with('roles') : u))
     .firstOrFail()
   maybe.user.value.name
 
@@ -97,7 +137,7 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
     .withCount('posts')
     .withSum('posts', 'votes')
     .withMax('posts', 'publishedAt')
-    .withExists('letters')
+    .withExists('roles')
     .orderBy('postsCount', 'desc')
     .firstOrFail()
   holds<Equal<typeof busy.postsCount, number>>()
@@ -112,7 +152,7 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
     postsCount: number
     postsSumVotes: number
     postsMaxPublishedAt: string | null
-    lettersExists: boolean
+    rolesExists: boolean
   }
   holds<Equal<typeof sentBusy, { [K in keyof SentBusy]: SentBusy[K] }>>()
   const money = await User.query()
@@ -144,9 +184,9 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   // load into models that were already read
   const full = await post.load((p) => p.with('user').withCount('comments'))
   holds<Equal<typeof full.user.value.name, string>>()
-  const again = await full.load((p) => p.with('comments'))
+  const again = await full.load((p) => p.with('tags'))
   again.user.value.name
-  again.comments.value
+  again.tags.value
   again.commentsCount
   const many = await Post.load([full], (p) => p.with('editor'))
   many[0]!.user.value.name
@@ -155,9 +195,9 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   missing[0]!.user.value.name
   missing[0]!.editor.value?.name
   const below = await Post.loadMissing([example], (p) =>
-    p.with('comments', (comments) => comments.with('user', (u) => u.with('letters'))),
+    p.with('comments', (comments) => comments.with('user', (u) => u.with('roles'))),
   )
-  below[0]!.comments.value[0]!.user.value.letters.value
+  below[0]!.comments.value[0]!.user.value.roles.value
 
   // loading more below a loaded list gives one list, in both orders
   const withComments = await Post.query().with('comments').firstOrFail()
@@ -169,13 +209,17 @@ export async function valid(request: Request, post: Post, user: User, flag: bool
   listed!.comments.value.find((comment) => comment.user.value.name === 'a')?.user.value
   listed!.comments.value.filter((comment) => comment.user.value.name === 'a')[0]?.user.value
   const author = await User.query().with('posts', (posts) => posts.with('user')).firstOrFail()
-  const both = await author.loadMissing((u) => u.with('posts', (posts) => posts.with('comments')))
-  both.posts.value.map((found) => [found.user.value.name, found.comments.value])
+  const both = await author.loadMissing((u) => u.with('posts', (posts) => posts.with('tags', 'comments')))
+  both.posts.value.map((found) => [found.user.value.name, found.tags.value, found.comments.value])
   both.posts.value.find((found) => found.user.value.name === 'a')?.comments.value
   both.posts.value.filter((found) => found.comments.value.length > 0)[0]?.user.value
-  for (const found of both.posts.value) [found.user.value.name, found.comments.value]
+  for (const found of both.posts.value) [found.user.value.name, found.tags.value]
   const sentBoth = {} as Json<typeof both>
-  sentBoth.posts.map((found) => [found.user.name, found.comments.map((comment) => comment.body)])
+  sentBoth.posts.map((found) => [
+    found.user.name,
+    found.tags.map((each) => each.name),
+    found.comments.map((comment) => comment.body),
+  ])
   const deepBoth = await both.loadMissing((u) =>
     u.with('posts', (posts) => posts.with('comments', (comments) => comments.with('user'))),
   )
@@ -193,7 +237,7 @@ interface NotExact {
   optional: readonly ['user', 'editor'?]
 }
 
-export async function invalid(post: Post, user: User, names: NotExact, flag: boolean) {
+export async function invalid(post: Post, user: User, role: Role, names: NotExact, flag: boolean) {
   // @ts-expect-error a name that is a union
   Post.query().with(names.one)
   // @ts-expect-error a list of unknown length
@@ -208,6 +252,10 @@ export async function invalid(post: Post, user: User, names: NotExact, flag: boo
   post.hasMany(Comment, 'commentableId', { where: { commentableType: 'post', nope: 1 } })
   // @ts-expect-error a fixed value that the column does not have
   post.hasMany(Comment, 'commentableId', { where: { commentableType: 'pots' } })
+  // @ts-expect-error the relationship sets the key of the owner
+  user.roles.attach({ roleId: 1, level: 'owner', userId: 2 })
+  // @ts-expect-error a key of the join row does not change
+  user.roles.updateJoin(role, { roleId: 3 })
   // @ts-expect-error a callback that returns a query of another model
   Post.query().with('comments', () => User.query())
   // @ts-expect-error a callback that returns nothing
@@ -218,9 +266,21 @@ export async function invalid(post: Post, user: User, names: NotExact, flag: boo
   Post.query().with('user', (u) => u.with('nope'))
   // @ts-expect-error an unknown column in a nested query
   Post.query().with('comments', (c) => c.where('title', 'a'))
-  const maybe = await Post.query().with('user', (u) => (flag ? u.with('posts') : u)).firstOrFail()
+  const maybe = await Post.query().with('user', (u) => (flag ? u.with('roles') : u)).firstOrFail()
   // @ts-expect-error loaded in only one branch
-  maybe.user.value.posts.value
+  maybe.user.value.roles.value
+  // @ts-expect-error a value that the join column does not have
+  User.query().with('roles', (roles) => roles.where('join.level', 'admin'))
+  // @ts-expect-error an unknown join column
+  User.query().whereHas('roles', (roles) => roles.where('join.nope', 1))
+  // @ts-expect-error the join row needs a level
+  user.roles.attach(role)
+  // @ts-expect-error the join row needs a level
+  user.roles.sync([1, 2])
+  // @ts-expect-error the join row needs a level
+  user.roles.create({ name: 'a' })
+  // @ts-expect-error a value that the join column does not have
+  user.roles.attach({ roleId: 1, level: 'admin' })
   // @ts-expect-error the relationship sets the key
   post.comments.create({ body: 'a', userId: 1, commentableId: 1 })
   // @ts-expect-error a required field
@@ -243,12 +303,20 @@ export async function invalid(post: Post, user: User, names: NotExact, flag: boo
   post.commentsCount
   // @ts-expect-error a hidden column would reach the browser
   Post.query().withMax('user', 'password')
+  // @ts-expect-error a column of the join table
+  User.query().withMax('roles', 'join.level')
   // @ts-expect-error a sum of text
   User.query().withSum('posts', 'title')
   // @ts-expect-error an order by a count that was not asked for
   User.query().orderBy('postsCount')
   // @ts-expect-error Postgres has no largest boolean
   Post.query().withMax('comments', 'approved')
+  // @ts-expect-error Postgres has no largest JSON value
+  Owner.query().withMax('pairs', 'meta')
+  // @ts-expect-error a step of through with join rows
+  user.posts.through((p) => p.tags)
+  // @ts-expect-error a step of through with join rows
+  user.roles.through((r) => r.users)
   // @ts-expect-error a condition would leave a user out, and the type promises one
   Post.query().with('user', (u) => u.where('name', 'a'))
   const maybeFixed: { body?: string } = flag ? { body: 'a' } : {}
@@ -261,14 +329,32 @@ export async function invalid(post: Post, user: User, names: NotExact, flag: boo
   const maybeOptions: { where?: { body: string } } = flag ? { where: { body: 'a' } } : {}
   // @ts-expect-error fixed values that can be missing as a whole
   user.hasMany(Post, 'userId', maybeOptions)
+  const maybeJoin: { where?: { level: 'owner' } } = flag ? { where: { level: 'owner' } } : {}
+  // @ts-expect-error fixed values of a join table that can be missing as a whole
+  user.belongsToMany(Role, roleUser, 'userId', 'roleId', maybeJoin)
   const maybeAll: { where: { body: string } } | undefined = flag ? { where: { body: 'a' } } : undefined
   // @ts-expect-error options that can be missing as a whole
   user.hasMany(Post, 'userId', maybeAll)
+  const maybeAllJoin: { where: { level: 'owner' } } | undefined = flag ? { where: { level: 'owner' } } : undefined
+  // @ts-expect-error options of a join table that can be missing as a whole
+  user.belongsToMany(Role, roleUser, 'userId', 'roleId', maybeAllJoin)
+  const either: { where: { level: 'owner' } } | { where: { note: string } } = flag
+    ? { where: { level: 'owner' } }
+    : { where: { note: 'a' } }
+  // @ts-expect-error fixed values with two shapes
+  user.belongsToMany(Role, roleUser, 'userId', 'roleId', either)
   const noBody: { body?: never } = {}
   // @ts-expect-error a fixed value whose name can be missing
   user.hasMany(Post, 'userId', { where: noBody })
   // @ts-expect-error fixed values in the type, and none in the call
   user.hasMany<typeof Post, 'userId', { where: { body: string } }>(Post, 'userId')
+  const noLevel: { level?: never } = {}
+  // @ts-expect-error a fixed value of a join table whose name can be missing
+  user.belongsToMany(Role, roleUser, 'userId', 'roleId', { where: noLevel })
+  // @ts-expect-error a text as the key of a join table
+  user.belongsToMany(Role, roleUser, 'level', 'roleId')
+  // @ts-expect-error one column for both keys
+  user.belongsToMany(Role, roleUser, 'userId', 'userId')
   // @ts-expect-error a decimal compared with a text
   post.belongsTo(User, 'price', { relatedKey: 'email' })
 }

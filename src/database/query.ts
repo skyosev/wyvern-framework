@@ -4,10 +4,10 @@ import { currentScope, request } from '../scope.ts'
 import type { Scope } from '../scope.ts'
 import { columnAggregateOf, countOf, existenceOf } from './aggregates.ts'
 import type { AggregateFunction, RelatedAggregate } from './aggregates.ts'
-import { columnList, columnName, columnOf, modelFrom, readInteger, writeValue } from './columns.ts'
+import { columnList, columnOf, isTaken, modelFrom, readInteger, writeValue } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
-import { loadInto, setAggregate } from './loading.ts'
+import { loadInto, setAggregate, setJoin } from './loading.ts'
 import type { Load } from './loading.ts'
 import type { ModelClass, ModelDefinition } from './model.ts'
 import {
@@ -17,16 +17,19 @@ import {
   conditionsOf,
   firstOf,
   isFlat,
+  joinColumnName,
   keyColumn,
   matching,
   relatedExists,
   relatedValue,
   rowsOf,
+  sourceOf,
+  storedName,
   tableAt,
   targetOf,
   whereAll,
 } from './related-rows.ts'
-import type { Declaration, Expression, Rows } from './related-rows.ts'
+import type { Declaration, Expression, Rows, Target } from './related-rows.ts'
 import { declarationOf } from './relations.ts'
 import type {
   Aggregate,
@@ -57,7 +60,7 @@ type RelatedConditions<X> = Conditions<RelatedOf<X>, RelatedRow<X>>
 export let expressionOf: (conditions: Conditions<any, any>) => Expression | undefined
 
 export class Conditions<M, R> {
-  readonly #model: ModelDefinition
+  readonly #target: Target
   readonly #level: number
   readonly #alias: string
   readonly #conditions: { joinedWith: 'and' | 'or'; expression: Expression }[] = []
@@ -71,8 +74,8 @@ export class Conditions<M, R> {
   }
 
   /** `level` counts the relationships between the query and these conditions. */
-  constructor(model: ModelClass, level = 0) {
-    this.#model = model as ModelDefinition
+  constructor(target: Target, level = 0) {
+    this.#target = target
     this.#level = level
     this.#alias = aliasOf(level)
   }
@@ -105,13 +108,12 @@ export class Conditions<M, R> {
 
   /** Finds the rows that have a related row, and with `refine` only a related row that matches it. */
   whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
-    return this.#add('and', relatedExists(declarationOf(this.#model, name as string), this.#level, refine))
+    return this.#add('and', relatedExists(this.#declarationOf(name), this.#level, refine))
   }
 
   /** Finds exactly the rows that `whereHas` with the same arguments leaves out. */
   whereDoesntHave<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this {
-    const exists = relatedExists(declarationOf(this.#model, name as string), this.#level, refine)
-    return this.#add('and', sql`not ${exists}`)
+    return this.#add('and', sql`not ${relatedExists(this.#declarationOf(name), this.#level, refine)}`)
   }
 
   /** Compares the number of related rows, and with `refine` only of those that match it. */
@@ -125,9 +127,12 @@ export class Conditions<M, R> {
       throw new Error(`whereCount does not know the operator "${operator}".`)
     }
     assertSize('whereCount', count, 0)
-    const declaration = declarationOf(this.#model, name as string)
-    const found = relatedValue(sql`count(*)`, declaration, this.#level, refine)
+    const found = relatedValue(sql`count(*)`, this.#declarationOf(name), this.#level, refine)
     return this.#add('and', sql`${found} ${sql.raw(operator)} ${parameter(count)}`)
+  }
+
+  #declarationOf(name: PropertyKey): Declaration {
+    return declarationOf(this.#target.model, name as string)
   }
 
   #add(joinedWith: 'and' | 'or', expression: Expression | undefined): this {
@@ -138,7 +143,7 @@ export class Conditions<M, R> {
   #expressionFor(condition: unknown[]): Expression | undefined {
     const [first, second, third] = condition
     if (typeof first === 'function') {
-      const group = new Conditions<M, R>(this.#model, this.#level)
+      const group = new Conditions<M, R>(this.#target, this.#level)
       first(group)
       const expression = expressionOf(group)
       return expression && sql`(${expression})`
@@ -149,7 +154,7 @@ export class Conditions<M, R> {
   }
 
   #compare(name: string, operator: string, value: unknown): Expression {
-    const column = this.#column(name)
+    const column = sql.id(this.#alias, storedName(this.#target, name))
     if (!OPERATORS.includes(operator)) throw new Error(`where does not know the operator "${operator}".`)
     if (operator === 'in') return sql`${column} = any(${this.#listFor(name, value)})`
     if (operator === 'not in') return sql`${column} <> all(${this.#listFor(name, value)})`
@@ -157,21 +162,27 @@ export class Conditions<M, R> {
     if (value === null && operator === '=') return sql`${column} is null`
     if (value === null && operator === '!=') return sql`${column} is not null`
     if (value === null || value === undefined) {
-      throw new TypeError(`${this.#model.name}.${name} cannot be compared with ${value} by "${operator}".`)
+      throw new TypeError(`${this.#fullName(name)} cannot be compared with ${value} by "${operator}".`)
     }
-    return sql`${column} ${sql.raw(operator)} ${parameter(writeValue(this.#model, name, value))}`
+    return sql`${column} ${sql.raw(operator)} ${parameter(this.#written(name, value))}`
   }
 
   /** One parameter for the whole list, so its length has no limit and an empty list needs no other SQL. */
   #listFor(name: string, values: unknown) {
     if (!Array.isArray(values) || values.includes(undefined) || values.includes(null)) {
-      throw new TypeError(`${this.#model.name}.${name} needs a list without null and undefined.`)
+      throw new TypeError(`${this.#fullName(name)} needs a list without null and undefined.`)
     }
-    return parameter(values.map((value) => writeValue(this.#model, name, value)))
+    return parameter(values.map((value) => this.#written(name, value)))
   }
 
-  #column(name: string): Expression {
-    return sql.id(this.#alias, columnName(this.#model, name))
+  #written(name: string, value: unknown): unknown {
+    const { table, column } = sourceOf(this.#target, name)
+    return writeValue(table, column, value)
+  }
+
+  #fullName(name: string): string {
+    const { table, column } = sourceOf(this.#target, name)
+    return `${table.name}.${column}`
   }
 }
 
@@ -265,8 +276,10 @@ export let readFor: (
 export interface Query<M, R> extends Loading<M, R, true> {}
 export class Query<M, R> extends Conditions<M, R> {
   readonly #model: ModelDefinition
+  readonly #target: Target
   readonly #declaration: Declaration | undefined
-  readonly #rows: Rows
+  /** Undefined when the query only says what to load, for owners that it does not know. */
+  readonly #rows: Rows | undefined
   readonly #madeIn: Scope['transaction']
   readonly #loads = new Map<string, Load>()
   /** By the name of the property. */
@@ -301,15 +314,19 @@ export class Query<M, R> extends Conditions<M, R> {
     readFor = (query, declaration, keys) => query.#readFor(declaration, keys)
   }
 
-  /** With a declaration and its owner, the query reads only the related rows of this owner. */
-  constructor(model: ModelClass, declaration?: Declaration, owner?: Record<string, unknown>) {
-    super(model)
-    this.#model = model as ModelDefinition
+  /** Reads all rows of a model, or the related rows of a declaration: of `owner`, or of those that `readFor` gets. */
+  constructor(source: ModelClass | Declaration, owner?: Record<string, unknown>) {
+    const declaration = typeof source === 'function' ? undefined : source
+    const target = declaration === undefined ? { model: source as ModelDefinition } : targetOf(declaration)
+    super(target)
+    this.#model = target.model
+    this.#target = target
     this.#declaration = declaration
-    this.#rows =
-      declaration !== undefined && owner !== undefined
-        ? rowsOf(declaration, 0, { one: sql`${parameter(owner[declaration.ownKey])}` })
-        : { from: tableAt(this.#model, 0), where: [] }
+    if (declaration === undefined) {
+      this.#rows = { from: tableAt(this.#model, 0), where: [] }
+    } else if (owner !== undefined) {
+      this.#rows = rowsOf(declaration, 0, { one: sql`${parameter(owner[declaration.ownKey])}` })
+    }
     // A query changes itself, so one that is shared between requests would collect the conditions of all of them.
     this.#madeIn = currentScope(`${this.#model.name}.query()`).transaction
   }
@@ -338,7 +355,7 @@ export class Query<M, R> extends Conditions<M, R> {
 
     const declaration = declarationOf(this.#model, name)
     checkDeclaration(declaration)
-    const child = new Query<any, any>(targetOf(declaration))
+    const child = new Query<any, any>(declaration)
     if (refine !== undefined && refine(child) !== child) {
       throw new Error(`The callback of with('${name}') must return the query that it gets.`)
     }
@@ -349,9 +366,7 @@ export class Query<M, R> extends Conditions<M, R> {
     const { property, source, hasCallback } = added
     const same = this.#aggregates.get(property)
     if (same === undefined) {
-      if (property in this.#model.prototype || Object.hasOwn(this.#model.columns, property)) {
-        throw new Error(`${this.#model.name} already has "${property}".`)
-      }
+      if (isTaken(this.#model, property)) throw new Error(`${this.#model.name} already has "${property}".`)
       this.#aggregates.set(property, { ...added, alias: `aggregate.${this.#aggregates.size}` })
       return
     }
@@ -370,7 +385,7 @@ export class Query<M, R> extends Conditions<M, R> {
     const aggregate = this.#aggregates.get(column as string)
     const sorted =
       aggregate === undefined
-        ? sql`${sql.id(columnName(this.#model, column as string))} ${sql.raw(direction)}`
+        ? sql`${sql.id(storedName(this.#target, column as string))} ${sql.raw(direction)}`
         : sql`${sql.id(aggregate.alias)} ${sql.raw(direction)} nulls last`
     if (this.#order.length === 0) this.#startsDescending = direction === 'desc'
     this.#order.push(sorted)
@@ -405,7 +420,7 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   async find(id: number): Promise<M | null> {
-    const required = new Conditions<unknown, { id: number }>(this.#model).where('id', id)
+    const required = new Conditions<unknown, { id: number }>(this.#target).where('id', id)
     const [model = null] = await this.#read({ required })
     return model
   }
@@ -471,7 +486,9 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   #columns(): Expression {
-    return sql.join([columnList(this.#model), ...this.#aggregateColumns()])
+    const { model, join } = this.#target
+    const joined = join === undefined ? [] : Object.keys(join.columns).map((name) => sql.id(joinColumnName(join, name)))
+    return sql.join([columnList(model), ...joined, ...this.#aggregateColumns()])
   }
 
   #aggregateColumns(): Expression[] {
@@ -483,6 +500,7 @@ export class Query<M, R> extends Conditions<M, R> {
     for (const { property, alias, source, read } of this.#aggregates.values()) {
       setAggregate(model, property, read(row[alias]), source)
     }
+    if (this.#declaration !== undefined) setJoin(model, this.#declaration, row)
     return model
   }
 
@@ -560,6 +578,9 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   #matchingRows(required?: Conditions<any, any>): Rows {
+    if (this.#rows === undefined) {
+      throw new Error(`This query of ${this.#model.name} only says what to load with a model, so it cannot run.`)
+    }
     return matching(this.#rows, ...(required === undefined ? [this] : [required, this]))
   }
 

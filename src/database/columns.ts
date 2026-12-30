@@ -161,12 +161,18 @@ export function writeValue(model: Described, name: string, value: unknown): unkn
   return value === null ? null : format.write(value, `${model.name}.${name}`)
 }
 
+export function readValue(model: Described, name: string, value: unknown): unknown {
+  return value === null ? null : columnOf(model, name).format.read(value, `${model.name}.${name}`)
+}
+
 export function readRow(model: Described, row: Record<string, unknown>): Record<string, unknown> {
-  const values = Object.keys(model.columns).map((name) => {
-    const value = row[snakeCase(name)]
-    return [name, value === null ? null : columnOf(model, name).format.read(value, `${model.name}.${name}`)]
-  })
+  const values = Object.keys(model.columns).map((name) => [name, readValue(model, name, row[snakeCase(name)])])
   return Object.fromEntries(values)
+}
+
+/** Whether the models already have a column, a getter or a method with the name. */
+export function isTaken(model: ModelDefinition, name: string): boolean {
+  return name in model.prototype || Object.hasOwn(model.columns, name)
 }
 
 export function modelFrom(model: ModelDefinition, row: Record<string, unknown>): Record<string, unknown> {

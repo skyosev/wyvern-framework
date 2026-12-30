@@ -45,6 +45,47 @@ export async function createBlogTables(): Promise<void> {
     table.id()
     table.string('email').nullable()
   })
+  await schema.create('pairs', (table) => {
+    table.id()
+    table.string('a_type')
+    table.bigint('a_id')
+    table.string('b_type')
+    table.bigint('b_id')
+    table.json('meta')
+  })
+  await schema.create('roles', (table) => {
+    table.id()
+    table.string('name')
+  })
+  await schema.create('tags', (table) => {
+    table.id()
+    table.string('name')
+  })
+  await schema.create('role_user', (table) => {
+    table.bigint('user_id')
+    table.bigint('role_id')
+    table.string('level')
+    table.string('note').nullable()
+    table.timestamp('created_at')
+    table.unique(['user_id', 'role_id'])
+  })
+  await schema.create('post_tag', (table) => {
+    table.bigint('post_id')
+    table.bigint('tag_id')
+    table.unique(['post_id', 'tag_id'])
+  })
+  await schema.create('taggables', (table) => {
+    table.bigint('tag_id')
+    table.string('taggable_type')
+    table.bigint('taggable_id')
+    table.unique(['tag_id', 'taggable_type', 'taggable_id'])
+  })
+  // Without a unique index, so that a test can see that a pair is still linked once.
+  await schema.create('silent', (table) => {
+    table.bigint('user_id')
+    table.bigint('pair_id')
+    table.string('secret').default('hidden')
+  })
 }
 
 let added = 0

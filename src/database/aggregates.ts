@@ -57,7 +57,7 @@ export function columnAggregateOf(
   column: string,
 ): RelatedAggregate {
   const declaration = declarationOf(model, name)
-  const target = targetOf(declaration)
+  const { model: target } = targetOf(declaration)
   checkColumn(target, aggregate, column)
 
   const { kind, format } = columnOf(target, column)

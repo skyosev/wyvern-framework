@@ -1,5 +1,6 @@
+import { isHidden, readValue } from './columns.ts'
 import { aggregatesOf, isNarrowed, loadsOf, Query, readAggregates, readFor } from './query.ts'
-import { targetOf } from './related-rows.ts'
+import { joinColumnName, joinRowNames } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
 import { partsOf } from './relations.ts'
 import type { Relation } from './relations.ts'
@@ -33,13 +34,15 @@ type Planned<V> = Map<StoredModel, Map<string, V>>
 interface Sent {
   /** The source of each property, such as `posts.votes`. */
   readonly aggregates: Map<string, string>
+  /** The visible columns of the join row, when the model has one. */
+  join?: readonly string[]
 }
 
 const sent = new WeakMap<object, Sent>()
 
 /**
  * What JSON gets beside the visible columns and the loaded relationships.
- * Only for reading, because a model without an entry gets one that is not kept. `setAggregate` adds to it.
+ * Only for reading, because a model without an entry gets one that is not kept. `setAggregate` and `setJoin` add to it.
  */
 export function sentWith(model: object): Sent {
   return sent.get(model) ?? { aggregates: new Map() }
@@ -47,9 +50,24 @@ export function sentWith(model: object): Sent {
 
 export function setAggregate(model: StoredModel, name: string, value: unknown, source: string): void {
   model[name] = value
+  keptFor(model).aggregates.set(name, source)
+}
+
+/** Gives the model its join row, if the declaration has one. In `row`, its columns have the names of `joinColumns`. */
+export function setJoin(model: StoredModel, declaration: Declaration, row: StoredModel): void {
+  const names = joinRowNames(declaration)
+  if (declaration.join === undefined || names.length === 0) return
+
+  const { table } = declaration.join
+  const values = names.map((name) => [name, readValue(table, name, row[joinColumnName(table, name)])])
+  model.join = Object.fromEntries(values)
+  keptFor(model).join = names.filter((name) => !isHidden(table, name))
+}
+
+function keptFor(model: object): Sent {
   const known = sentWith(model)
-  known.aggregates.set(name, source)
-  if (!sent.has(model)) sent.set(model, known)
+  sent.set(model, known)
+  return known
 }
 
 /**
@@ -189,7 +207,7 @@ function notePlanned<V>(planned: Planned<V>, owner: StoredModel, name: string, v
 }
 
 export async function readOne(owner: StoredModel, declaration: Declaration): Promise<unknown> {
-  const [value] = await valuesFor([owner], declaration, new Query(targetOf(declaration)))
+  const [value] = await valuesFor([owner], declaration, new Query(declaration))
   return value
 }
 

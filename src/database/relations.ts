@@ -1,3 +1,5 @@
+import { Links } from './join-writes.ts'
+import type { Changes } from './join-writes.ts'
 import { readOne } from './loading.ts'
 import type { extremes, ModelDefinition, sums } from './model.ts'
 import { Query } from './query.ts'
@@ -159,7 +161,7 @@ export class Relation<T, M, R, J extends boolean = false, A extends boolean = fa
 
   /** A query that finds only the related rows of this model. */
   query(): Query<M, R> {
-    return new Query<M, R>(targetOf(this.#declaration), this.#declaration, this.#owner)
+    return new Query<M, R>(this.#declaration, this.#owner)
   }
 
   /** Only the related rows that match the conditions. */
@@ -175,7 +177,10 @@ export class Relation<T, M, R, J extends boolean = false, A extends boolean = fa
   /** The related rows of the related rows. */
   through<X extends PlainRelation>(this: PlainRelation, next: (model: M) => X): Through<T, X> {
     const { owner, declaration } = partsOf(this as Relation<any, any, any>)
-    const step = declarationThrough(targetOf(declaration), next)
+    const step = declarationThrough(targetOf(declaration).model, next)
+    if (declaration.join !== undefined || step.join !== undefined) {
+      throw new WrongRelationship('through cannot take a relationship with join rows.')
+    }
     const isList = declaration.isList || step.isList
     return new Relation(owner, derive(declaration, { kind: 'through', next: step }, isList)) as Through<T, X>
   }
@@ -188,12 +193,8 @@ export class Writable<T, M, R, V> extends Relation<T, M, R> {
     const { owner, declaration } = partsOf(this)
     checkDeclaration(declaration)
     const { related, ownKey, relatedKey, fixed } = declaration
-    // The type refuses these names only in an object that is written in the call.
     const given = values as StoredModel
-    const refused = [relatedKey, ...Object.keys(fixed)].find((name) => given[name] !== undefined)
-    if (refused !== undefined) {
-      throw new Error(`The relationship to ${related.name} sets ${refused} itself, so create cannot take it.`)
-    }
+    refuseSetValues(declaration, 'create', given)
 
     const key = owner[ownKey]
     if (key === null) {
@@ -204,6 +205,59 @@ export class Writable<T, M, R, V> extends Relation<T, M, R> {
     }
     return (await related.create({ ...given, ...fixed, [relatedKey]: key })) as M
   }
+}
+
+/**
+ * `M` is a related model with its join row, and `P` one without it. `V` is what a new related model needs, `I` what
+ * names one link, `J` the values of a join row, and `New` the argument of `create` for the join row.
+ */
+export class ManyToMany<M, P, R, V, I, J, New extends unknown[]> extends Relation<M[], M, R, true> {
+  /** Creates a related model and its link. */
+  async create(values: V, ...[join]: New): Promise<M> {
+    return (await new Links(partsOf(this)).create(values as object, join as StoredModel | undefined)) as M
+  }
+
+  /** Adds links. Fails when one of them exists. */
+  async attach(items: I | readonly I[]): Promise<void> {
+    await new Links(partsOf(this)).attach(items)
+  }
+
+  /** Adds the missing links, and writes the given columns to the others. */
+  async attachMissing(items: I | readonly I[]): Promise<Changes> {
+    return new Links(partsOf(this)).attachMissing(items)
+  }
+
+  /** Removes links, and gives their number. The related models stay. */
+  async detach(items: number | P | readonly (number | P)[]): Promise<number> {
+    return new Links(partsOf(this)).detach(items)
+  }
+
+  /** Like `attachMissing`, and removes all other links. */
+  async sync(items: readonly I[]): Promise<Changes> {
+    return new Links(partsOf(this)).sync(items)
+  }
+
+  /** Removes the links that exist, and adds the others. */
+  async toggle(items: readonly I[]): Promise<Changes> {
+    return new Links(partsOf(this)).toggle(items)
+  }
+
+  /** Changes one join row. Gives `false` when there is no such link. */
+  async updateJoin(item: number | P, values: Partial<J>): Promise<boolean> {
+    return new Links(partsOf(this)).updateJoin(item, values as StoredModel)
+  }
+}
+
+/** The types refuse these names too, but only in an object that is written in the call. */
+export function refuseSetValues(
+  { related, relatedKey, fixed }: Declaration,
+  method: string,
+  values: StoredModel,
+  alsoSet: readonly string[] = [],
+): void {
+  const refused = [relatedKey, ...Object.keys(fixed), ...alsoSet].find((name) => values[name] !== undefined)
+  if (refused === undefined) return
+  throw new Error(`The relationship to ${related.name} sets ${refused} itself, so ${method} cannot take it.`)
 }
 
 export function declarationOf(model: ModelDefinition, name: string): Declaration {
@@ -249,12 +303,17 @@ function declarationFrom(
 }
 
 function notLoaded(declaration: Declaration): Error {
-  const { owner, ownKey, relatedKey, steps } = declaration
-  const goesThrough = steps.some(({ kind }) => kind === 'through')
-  // The key leads to a table between, and not to the model that the message names.
-  const column = goesThrough ? '' : ` (${ownKey === 'id' ? relatedKey : ownKey})`
+  const { owner } = declaration
   return new Error(
-    `This ${owner.name} was read without its relationship to ${targetOf(declaration).name}${column}. ` +
-      'Add it to with(...), or read it with .get().',
+    `This ${owner.name} was read without its relationship to ${targetOf(declaration).model.name}` +
+      `${foreignKeyOf(declaration)}. Add it to with(...), or read it with .get().`,
   )
+}
+
+/** Tells two relationships to one model apart. */
+function foreignKeyOf({ ownKey, relatedKey, join, steps }: Declaration): string {
+  // The key leads to a table between, and not to the model that the message names.
+  if (steps.some(({ kind }) => kind === 'through')) return ''
+  if (join !== undefined) return ` (${join.table.name}.${relatedKey})`
+  return ` (${ownKey === 'id' ? relatedKey : ownKey})`
 }

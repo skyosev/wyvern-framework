@@ -1,4 +1,29 @@
-import { boolean, decimal, id, integer, model, string, timestamp } from '../../src/index.ts'
+import { boolean, decimal, id, integer, joinTable, json, model, string, timestamp } from '../../src/index.ts'
+
+export const postTag = joinTable('post_tag', {
+  postId: integer(),
+  tagId: integer(),
+})
+
+export const roleUser = joinTable('role_user', {
+  userId: integer(),
+  roleId: integer(),
+  level: string<'owner' | 'member'>(),
+  note: string().nullable().hidden(),
+  createdAt: timestamp().default(),
+})
+
+export const taggables = joinTable('taggables', {
+  tagId: integer(),
+  taggableType: string<'post' | 'video'>(),
+  taggableId: integer(),
+})
+
+export const silent = joinTable('silent', {
+  userId: integer(),
+  pairId: integer(),
+  secret: string().default().hidden(),
+})
 
 export class User extends model('users', {
   id: id(),
@@ -39,8 +64,25 @@ export class User extends model('users', {
     return this.posts.through((post) => post.comments).one((comments) => comments.latest('id'))
   }
 
+  get roles() {
+    return this.belongsToMany(Role, roleUser, 'userId', 'roleId')
+  }
+
+  get ownedRoles() {
+    return this.belongsToMany(Role, roleUser, 'userId', 'roleId', { where: { level: 'owner' } })
+  }
+
   get letters() {
     return this.hasMany(Letter, 'authorEmail', { ownKey: 'email' })
+  }
+}
+
+export class Role extends model('roles', {
+  id: id(),
+  name: string(),
+}) {
+  get users() {
+    return this.belongsToMany(User, roleUser, 'roleId', 'userId')
   }
 }
 
@@ -75,8 +117,16 @@ export class Post extends model('posts', {
     return this.comments.one((comments) => comments.latest())
   }
 
+  get tags() {
+    return this.belongsToMany(Tag, postTag, 'postId', 'tagId')
+  }
+
   get postsOfAuthor() {
     return this.user.through((user) => user.posts)
+  }
+
+  get labels() {
+    return this.belongsToMany(Tag, taggables, 'taggableId', 'tagId', { where: { taggableType: 'post' } })
   }
 }
 
@@ -108,6 +158,15 @@ export class Comment extends model('comments', {
   }
 }
 
+export class Tag extends model('tags', {
+  id: id(),
+  name: string(),
+}) {
+  get posts() {
+    return this.belongsToMany(Post, postTag, 'tagId', 'postId')
+  }
+}
+
 export class Letter extends model('letters', {
   id: id(),
   authorEmail: string(),
@@ -117,10 +176,23 @@ export class Letter extends model('letters', {
   }
 }
 
+export class Pair extends model('pairs', {
+  id: id(),
+  aType: string<'post' | 'video'>(),
+  aId: integer(),
+  bType: string<'post' | 'user'>(),
+  bId: integer(),
+  meta: json<{ x: number }>(),
+}) {}
+
 export class Owner extends model('owners', {
   id: id(),
   email: string().nullable(),
 }) {
+  get pairs() {
+    return this.belongsToMany(Pair, silent, 'userId', 'pairId')
+  }
+
   get letters() {
     return this.hasMany(Letter, 'authorEmail', { ownKey: 'email' })
   }

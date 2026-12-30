@@ -1,7 +1,7 @@
 import { sql } from 'kysely'
 import type { RawBuilder } from 'kysely'
-import { columnName, columnOf } from './columns.ts'
-import type { ColumnKind } from './columns.ts'
+import { columnName, columnOf, isTaken } from './columns.ts'
+import type { ColumnKind, Described } from './columns.ts'
 import type { ModelDefinition } from './model.ts'
 import { Conditions, expressionOf } from './query.ts'
 
@@ -18,13 +18,22 @@ export interface Declaration {
   readonly owner: ModelDefinition
   readonly related: ModelDefinition
   readonly ownKey: string
+  /** The column that holds the key of the owner: of the related model, or of the join table if there is one. */
   readonly relatedKey: string
-  /** Every related row has these values. */
+  /** Every related row has these values, or its join row if there is a join table. */
   readonly fixed: Readonly<Record<string, unknown>>
+  /** `relatedKey` in it is the column that holds the `id` of the related model. */
+  readonly join?: { readonly table: Described; readonly relatedKey: string }
   readonly steps: readonly Step[]
   readonly isList: boolean
   /** A key without its row is an error. Only a `belongsTo` has this. */
   readonly isRequired: boolean
+}
+
+/** The rows that a query reads: models, or models with their join rows. */
+export interface Target {
+  readonly model: ModelDefinition
+  readonly join?: Described | undefined
 }
 
 /** The key of one owner, or a condition that finds the rows of many. */
@@ -46,6 +55,8 @@ const CONTENTS: Record<ColumnKind, string> = {
   json: 'JSON',
   timestamp: 'timestamps',
 }
+/** What the columns of the join table start with, in a query of the relationship. */
+const JOIN_PREFIX = 'join.'
 const DIRECTIONS: readonly string[] = ['asc', 'desc']
 
 interface OrderedColumn {
@@ -84,10 +95,47 @@ export function derive(declaration: Declaration, step: Step, isList = declaratio
   return { ...declaration, steps: [...declaration.steps, step], isList, isRequired: false }
 }
 
-/** The model of the rows that the last step gives. */
-export function targetOf({ related, steps }: Declaration): ModelDefinition {
-  const last = steps.findLast((step) => step.kind === 'through')
-  return last === undefined ? related : targetOf(last.next)
+/** The rows that the last step gives. */
+export function targetOf(declaration: Declaration): Target {
+  const last = declaration.steps.findLast((step) => step.kind === 'through')
+  return last === undefined ? targetBeforeSteps(declaration) : targetOf(last.next)
+}
+
+function targetBeforeSteps({ related, join }: Declaration): Target {
+  return { model: related, join: join?.table }
+}
+
+/** The table that has a column of the target, and the name of the column there. */
+export function sourceOf({ model, join }: Target, name: string): { table: Described; column: string } {
+  if (join === undefined || !name.startsWith(JOIN_PREFIX)) return { table: model, column: name }
+  return { table: join, column: name.slice(JOIN_PREFIX.length) }
+}
+
+/** The name that a column has in a row of the target: `level` of the join table is `join.<its position>`. */
+export function storedName(target: Target, name: string): string {
+  const { table, column } = sourceOf(target, name)
+  return table === target.join ? joinColumnName(table, column) : columnName(table, column)
+}
+
+/** The dot keeps it apart from every column of a model. A position is never so long that Postgres cuts it off. */
+export function joinColumnName(table: Described, column: string): string {
+  columnOf(table, column)
+  return `${JOIN_PREFIX}${Object.keys(table.columns).indexOf(column)}`
+}
+
+/** All columns of the join table with this alias, with the names that they have in a row of the target. */
+export function joinColumns(table: Described, alias: string): Expression {
+  const columns = Object.keys(table.columns).map(
+    (name) => sql`${sql.id(alias, columnName(table, name))} as ${sql.id(joinColumnName(table, name))}`,
+  )
+  return sql.join(columns)
+}
+
+/** What `join` of a related model holds. The two models have the keys, and the declaration has the fixed values. */
+export function joinRowNames({ join, relatedKey, fixed }: Declaration): string[] {
+  if (join === undefined) return []
+  const known = [relatedKey, join.relatedKey, ...Object.keys(fixed)]
+  return Object.keys(join.table.columns).filter((name) => !known.includes(name))
 }
 
 /** Whether each step only adds conditions. */
@@ -112,18 +160,18 @@ function withoutLastPick(declaration: Declaration): Declaration {
 /** The related rows, in a table with the alias of the level. */
 export function rowsOf(declaration: Declaration, level: number, match: Match): Rows {
   checkDeclaration(declaration)
-  const { related, fixed, steps } = declaration
+  const { related, fixed, join, steps } = declaration
+  let target = targetBeforeSteps(declaration)
   const column = keyColumn(declaration, level)
   const all: Rows = {
-    from: tableAt(related, level),
+    from: join === undefined ? tableAt(related, level) : joinedTablesAt(related, join, level),
     where: 'many' in match ? [match.many(column)] : [],
     key: 'one' in match ? { column, value: match.one } : undefined,
   }
-  const conditions = new Conditions<unknown, Record<string, unknown>>(related, level)
-  for (const [name, value] of Object.entries(fixed)) conditions.where(name, value)
+  const conditions = new Conditions<unknown, Record<string, unknown>>(target, level)
+  for (const [name, value] of Object.entries(fixed)) conditions.where(nameInTarget(declaration, name), value)
 
   let rows = matching(all, conditions)
-  let target = related
   for (const step of steps) {
     if (step.kind === 'filtered') {
       const refinement = new Conditions<any, any>(target, level)
@@ -132,7 +180,7 @@ export function rowsOf(declaration: Declaration, level: number, match: Match): R
     } else if (step.kind === 'one') {
       rows = firstRowOf(rows, target, level, step.order)
     } else {
-      rows = rowsBehind(rows, target, level, step.next)
+      rows = rowsBehind(rows, target.model, level, step.next)
       target = targetOf(step.next)
     }
   }
@@ -166,10 +214,10 @@ export function relatedExists(
 }
 
 /** The one row that `order` puts first. A row with null in a column of the order is never picked. */
-function firstRowOf(rows: Rows, model: ModelDefinition, level: number, order: (query: Order) => unknown): Rows {
+function firstRowOf(rows: Rows, target: Target, level: number, order: (query: Order) => unknown): Rows {
   const alias = aliasOf(level)
   const columns = decidingColumns(order).map(({ name, direction }) => ({
-    column: sql.id(alias, columnName(model, name)),
+    column: sql.id(alias, storedName(target, name)),
     direction,
   }))
   const isPresent = columns.slice(0, -1).map(({ column }) => sql`${column} is not null`)
@@ -203,7 +251,7 @@ function rowsBehind(rows: Rows, model: ModelDefinition, level: number, next: Dec
   const picked = rowsOf(next, level + 1, { one: ownKey })
   const pickedAlias = sql.id(aliasOf(level + 1))
   return {
-    from: tableAt(targetOf(next), level),
+    from: tableAt(targetOf(next).model, level),
     where: [
       sql`${alias}.id in (
         select ${pickedAlias}.id from ${rows.from}
@@ -220,7 +268,8 @@ function rowsBehind(rows: Rows, model: ModelDefinition, level: number, next: Dec
  * that a `through` leads to.
  * Not in the constructor, because an error in a getter does not reach the application as it is.
  */
-export function checkDeclaration({ owner, related, ownKey, relatedKey, fixed, steps }: Declaration): void {
+export function checkDeclaration(declaration: Declaration): void {
+  const { owner, related, ownKey, relatedKey, fixed, join, steps } = declaration
   for (const step of steps) {
     if (step.kind === 'through') checkDeclaration(step.next)
   }
@@ -228,7 +277,12 @@ export function checkDeclaration({ owner, related, ownKey, relatedKey, fixed, st
   // `create` would leave the column out, and the row could then lie outside its own relationship.
   const missing = Object.keys(fixed).find((name) => fixed[name] === undefined)
   if (missing !== undefined) {
-    throw new Error(`${related.name}.${missing} cannot be undefined as a fixed value of a relationship.`)
+    const { name } = join?.table ?? related
+    throw new Error(`${name}.${missing} cannot be undefined as a fixed value of a relationship.`)
+  }
+  if (join !== undefined) {
+    checkJoin(declaration, join)
+    return
   }
 
   const own = columnOf(owner, ownKey).kind
@@ -243,12 +297,49 @@ export function checkDeclaration({ owner, related, ownKey, relatedKey, fixed, st
   )
 }
 
-export function keyColumn({ related, relatedKey }: Declaration, level: number): Expression {
-  return sql.id(aliasOf(level), columnName(related, relatedKey))
+function checkJoin(declaration: Declaration, { table, relatedKey }: NonNullable<Declaration['join']>): void {
+  const keys = [declaration.relatedKey, relatedKey]
+  const areWholeNumbers = keys.every((name) => columnOf(table, name).kind === 'integer')
+  if (!areWholeNumbers || declaration.relatedKey === relatedKey) {
+    throw new Error(
+      `${table.name}.${declaration.relatedKey} and ${table.name}.${relatedKey} cannot be the keys of a join table, ` +
+        'because they must be two different columns with whole numbers.',
+    )
+  }
+
+  const { related } = declaration
+  if (joinRowNames(declaration).length > 0 && isTaken(related, 'join')) {
+    throw new Error(`${related.name} already has "join", so it cannot have a join row.`)
+  }
+}
+
+/** The name in the target of a column that the declaration names: with a join table, the column is in that table. */
+function nameInTarget({ join }: Declaration, name: string): string {
+  return join === undefined ? name : JOIN_PREFIX + name
+}
+
+export function keyColumn(declaration: Declaration, level: number): Expression {
+  const name = nameInTarget(declaration, declaration.relatedKey)
+  return sql.id(aliasOf(level), storedName(targetBeforeSteps(declaration), name))
 }
 
 export function tableAt(model: ModelDefinition, level: number): Expression {
   return sql`${sql.id(model.table)} as ${sql.id(aliasOf(level))}`
+}
+
+/**
+ * Each row of the related table with each of its join rows, as one table. The names of the join columns keep them apart
+ * from the columns of the related table, and they stay when a pick or a limit puts the rows into another `select`.
+ */
+function joinedTablesAt(
+  related: ModelDefinition,
+  { table, relatedKey }: NonNullable<Declaration['join']>,
+  level: number,
+): Expression {
+  return sql`(
+    select r.*, ${joinColumns(table, 'j')} from ${sql.id(related.table)} as r
+    inner join ${sql.id(table.name)} as j on ${sql.id('j', columnName(table, relatedKey))} = r.id
+  ) as ${sql.id(aliasOf(level))}`
 }
 
 /**

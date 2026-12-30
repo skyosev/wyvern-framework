@@ -222,6 +222,52 @@ await User.query().whereCount('posts', '>=', 3).get()
 - In an order by such a property, `null` comes last in both directions.
 - `load` counts again. `loadMissing` keeps a count that is there.
 
+### Many-to-many
+
+Declare the join table once, and use it from both sides:
+
+```ts
+export const roleUser = joinTable('role_user', {
+  userId: integer(),
+  roleId: integer(),
+  level: string<'owner' | 'member'>(),
+  createdAt: timestamp().default(),
+})
+
+// User
+get roles() { return this.belongsToMany(Role, roleUser, 'userId', 'roleId') }
+get ownedRoles() { return this.belongsToMany(Role, roleUser, 'userId', 'roleId', { where: { level: 'owner' } }) }
+// Role
+get users() { return this.belongsToMany(User, roleUser, 'roleId', 'userId') }
+```
+
+A loaded role has its join row in `role.join`, such as `role.join.level`. In a query, its columns start with `join.`:
+
+```ts
+await User.query().with('roles', (roles) => roles.where('join.level', 'owner').latest('join.createdAt')).get()
+```
+
+| Method | What it does | Returns |
+|---|---|---|
+| `attach` | Adds links. Fails when one exists | nothing |
+| `attachMissing` | Adds the missing links, and writes the given columns to the others | `Changes` |
+| `detach` | Removes links | how many |
+| `sync` | Like `attachMissing`, and removes all other links | `Changes` |
+| `toggle` | Removes the links that exist, and adds the others | `Changes` |
+| `updateJoin(role, values)` | Changes one join row | `false` without a link |
+| `create(values, join?)` | Creates a role and its link | the role |
+
+```ts
+await user.roles.sync([{ roleId: 1, level: 'owner' }, { roleId: 2, level: 'member' }])
+await post.tags.sync([1, 2]) // ids are enough when the join table has no other required column
+```
+
+`Changes` is `{ attached, detached, updated }`, with the ids.
+
+**The join table needs a unique index over what makes one link:** `table.unique(['user_id', 'role_id'])` in its migration. Without it, two calls at once can link a pair twice. A type column belongs in the index too, but `level` does not: a user has a role once.
+
+`sync` and `toggle` for one owner run one after another. `attach`, `attachMissing`, your own SQL and calls from the other side do not wait for them, so a role that is attached during a `sync` can stay. This needs the isolation level Read Committed, which is the default.
+
 ## Commands
 
 | Command | What it does |

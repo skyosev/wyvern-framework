@@ -1,15 +1,16 @@
 import { sql } from 'kysely'
 import { currentScope } from '../scope.ts'
 import { columnList, columnName, FROM_DATABASE, isHidden, modelFrom, readRow, writeValue } from './columns.ts'
-import type { Column, Columns, Flags } from './columns.ts'
+import type { Column, Columns, Described, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import type { Statement } from './connection.ts'
+import type { JoinRow, JoinTable, SentJoin } from './join-tables.ts'
 import { loadInto, sentWith } from './loading.ts'
 import { Query } from './query.ts'
 import type { Loader, Loads } from './query.ts'
 import { derive } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
-import { Relation, Writable } from './relations.ts'
+import { ManyToMany, Relation, Writable } from './relations.ts'
 import type { aggregates, CheckFixed, Exact, FixedIn, KeysLike, loaded } from './relations.ts'
 
 // Exist only as types. The row of a class is not reachable from its instance without them.
@@ -52,8 +53,30 @@ type Keys<C> = {
   [K in keyof C as C[K] extends Column<any, infer G extends Flags> ? (G['key'] extends 'none' ? never : K) : never]:
     C[K] extends Column<any, infer G extends Flags> ? G['key'] : never
 }
+type NumberKeys<C> = KeysLike<Keys<C>, 'number'>
 /** The values without the ones that a relationship sets. */
 type Missing<V, K> = Flat<Omit<V, K & PropertyKey>>
+
+// The types of `belongsToMany`. `Own` and `Key` are the columns of the join table with the ids of the owner and of the
+// related model, `W` has the fixed values, and `Known` is the names of all of them. They stand here and are not
+// exported, because an application that emits declarations could not name them.
+/** The join row without what the two models and the declaration already hold. */
+type JoinOf<C, Known> = Omit<Row<C>, Known & PropertyKey>
+type Joined<M, C, Known> = [keyof JoinOf<C, Known>] extends [never]
+  ? M
+  : M & JoinRow<Flat<JoinOf<C, Known>>, Missing<Visible<C>, Known>>
+/** The columns that a query of the relationship can name. */
+type JoinedColumns<R, C> = R & { [K in keyof C & string as `join.${K}`]: Row<C>[K] }
+type RequiredNames<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T]
+type StillRequired<C, Known> = Exclude<RequiredNames<Create<C>>, Known>
+/** What a write takes for one link. An id or a model alone is enough only when the join row needs nothing else. */
+type JoinItem<M, C, Own, Key, W> =
+  | Missing<Create<C>, Own | keyof W>
+  | ([StillRequired<C, Own | Key | keyof W>] extends [never] ? number | M : never)
+/** The second argument of `create`, which can be left out only when the join row needs nothing. */
+type JoinArgument<C, Known> = [StillRequired<C, Known>] extends [never]
+  ? [join?: Missing<Create<C>, Known>]
+  : [join: Missing<Create<C>, Known>]
 
 /** Only a class that `model` made matches it. */
 export type ModelClass = abstract new (...args: any[]) => { readonly [row]: any }
@@ -82,7 +105,11 @@ export type Json<T> = unknown extends T
         : T extends readonly (infer Item)[]
           ? Json<Item>[]
           : T extends { readonly [visible]: infer V }
-            ? Flat<{ [K in keyof V]: Json<K extends keyof T ? T[K] : V[K]> } & JsonOfLoaded<T> & JsonOfAggregates<T>>
+            ? Flat<
+                { [K in keyof V]: Json<K extends keyof T ? T[K] : V[K]> } & JsonOfLoaded<T> &
+                  JsonOfAggregates<T> &
+                  JsonOfJoin<T>
+              >
             : T extends object
               ? { [K in keyof T]: Json<T[K]> }
               : never
@@ -91,6 +118,7 @@ type JsonOfLoaded<T> = {
     ? Json<V>
     : never
 }
+type JsonOfJoin<T> = { [K in keyof SentJoin<T>]: Json<SentJoin<T>[K]> }
 type JsonOfAggregates<T> = T extends { readonly [aggregates]: infer A } ? { [K in keyof A]: Json<A[K]> } : {}
 
 class Model<C extends Columns> {
@@ -162,12 +190,15 @@ class Model<C extends Columns> {
     return Object.fromEntries(picked)
   }
 
-  /** What the browser gets: the visible columns, the loaded relationships and the aggregates. */
+  /** What the browser gets: the visible columns, also of the join row, the loaded relationships and the aggregates. */
   toJSON(): unknown {
     const model = modelOf(this)
-    const { aggregates } = sentWith(this)
+    const { aggregates, join } = sentWith(this)
     const sent = Object.entries(this).flatMap(([name, value]): [string, unknown][] => {
       if (value instanceof Relation) return [[name, (value as unknown as { value: unknown }).value]]
+      if (name === 'join' && join !== undefined) {
+        return join.length === 0 ? [] : [[name, Object.fromEntries(join.map((column) => [column, value[column]]))]]
+      }
       const isVisible = Object.hasOwn(model.columns, name) && !isHidden(model, name)
       return isVisible || aggregates.has(name) ? [[name, value]] : []
     })
@@ -255,6 +286,72 @@ class Model<C extends Columns> {
   hasMany(related: ModelClass, relatedKey: string, options?: AnyOwnedOptions): Writable<any, any, any, any> {
     return new Writable(this, ownedRows(this, related, relatedKey, options))
   }
+
+  /** `ownKey` and `relatedKey` are the columns of the join table with the `id` of this model and of the related one. */
+  belongsToMany<
+    Related extends ModelClass,
+    J extends Columns,
+    Own extends NumberKeys<J> & string,
+    Key extends Exclude<NumberKeys<J>, Own> & string,
+  >(
+    related: Related,
+    table: JoinTable<J>,
+    ownKey: Own,
+    relatedKey: Key,
+  ): ManyToMany<
+    Joined<InstanceType<Related>, J, Own | Key>,
+    InstanceType<Related>,
+    JoinedColumns<RowOf<InstanceType<Related>>, J>,
+    CreateOf<InstanceType<Related>>,
+    JoinItem<InstanceType<Related>, J, Own, Key, {}>,
+    JoinOf<J, Own | Key>,
+    JoinArgument<J, Own | Key>
+  >
+  belongsToMany<
+    Related extends ModelClass,
+    J extends Columns,
+    Own extends NumberKeys<J> & string,
+    Key extends Exclude<NumberKeys<J>, Own> & string,
+    const O extends { where?: Partial<Row<J>> },
+  >(
+    related: Related,
+    table: JoinTable<J>,
+    ownKey: Own,
+    relatedKey: Key,
+    /** Every link has the values of `where`, and each write touches only such links. */
+    options: O & CheckFixed<O, Row<J>, Own | Key>,
+  ): ManyToMany<
+    Joined<InstanceType<Related>, J, Own | Key | keyof FixedIn<O>>,
+    InstanceType<Related>,
+    JoinedColumns<RowOf<InstanceType<Related>>, J>,
+    CreateOf<InstanceType<Related>>,
+    JoinItem<InstanceType<Related>, J, Own, Key, FixedIn<O>>,
+    JoinOf<J, Own | Key | keyof FixedIn<O>>,
+    JoinArgument<J, Own | Key | keyof FixedIn<O>>
+  >
+  belongsToMany(
+    related: ModelClass,
+    table: JoinTable<Columns>,
+    ownKey: string,
+    relatedKey: string,
+    { where = {} }: { where?: object } = {},
+  ): ManyToMany<any, any, any, any, any, any, any> {
+    return new ManyToMany(this, {
+      owner: modelOf(this),
+      related: related as unknown as ModelDefinition,
+      ownKey: 'id',
+      relatedKey: ownKey,
+      fixed: where as Record<string, unknown>,
+      join: { table, relatedKey },
+      steps: [],
+      isList: true,
+      isRequired: false,
+    })
+  }
+}
+
+export function isModel(value: object): boolean {
+  return value instanceof Model
 }
 
 /** The options of a relationship whose related rows hold the key of their owner. */
@@ -380,7 +477,7 @@ async function loadModels(
 }
 
 /** The names and values for the database. `undefined` counts as left out, and a timestamp then gets the time. */
-function storedValues(model: ModelDefinition, values: object, timestamps: string[]): Map<string, unknown> {
+export function storedValues(model: Described, values: object, timestamps: string[]): Map<string, unknown> {
   const now = new Date()
   const filled = timestamps.filter((name) => Object.hasOwn(model.columns, name)).map((name) => [name, now] as const)
   const given = Object.entries(values).filter(([, value]) => value !== undefined)

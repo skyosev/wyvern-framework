@@ -137,6 +137,33 @@ test('refuses another query from a callback', async () => {
   })
 })
 
+test('refuses to run the query of a callback', async (t) => {
+  await inCommand(app, async () => {
+    await addPost()
+    await addComment()
+    const statements = recordStatements(t)
+    const runs: ((comments: Query<any, any>) => Promise<unknown>)[] = [
+      (comments) => comments.get(),
+      (comments) => comments.first(),
+      (comments) => comments.find(1),
+      (comments) => comments.count(),
+      (comments) => comments.exists(),
+    ]
+
+    for (const run of runs) {
+      let result: Promise<unknown> | undefined
+      Post.query().with('comments', (comments) => {
+        result = run(comments)
+        return comments
+      })
+      const message = 'This query of Comment only says what to load with a model, so it cannot run.'
+      await assert.rejects(result!, { message })
+    }
+
+    assert.deepEqual(statements, [])
+  })
+})
+
 test('follows another key', async () => {
   await inCommand(app, async () => {
     await addUser({ email: 'a@x' })
