@@ -185,8 +185,8 @@ export class Query<M, R> extends Conditions<M, R> {
     return this
   }
 
-  latest(column: keyof R = 'createdAt' as keyof R): this {
-    return this.orderBy(column, 'desc')
+  latest(...[column]: 'createdAt' extends keyof R ? [column?: keyof R] : [column: keyof R]): this {
+    return this.orderBy(column ?? ('createdAt' as keyof R), 'desc')
   }
 
   limit(count: number): this {

@@ -41,6 +41,9 @@ export async function valid(request: Request, plain: Post, user: User) {
     .orWhere((group) => group.where('id', 1))
   Post.query().whereHas('user', (author) => author.where('name', 'Taylor'))
   Post.query().whereHas('comments', (comment) => comment.whereHas('replies'))
+  Label.query().latest('id')
+  Post.query().latest()
+  Post.query().latest('id')
 
   const updated = await post.update({ title: 'b' })
   holds<Equal<typeof updated.user.value.name, string>>()
@@ -114,6 +117,8 @@ export async function invalid(request: Request, plain: Post, user: User, names: 
   Post.query().where('publishedAt', '<', null)
   // @ts-expect-error null in a list
   Post.query().where('publishedAt', 'in', [null])
+  // @ts-expect-error a model without createdAt needs the name of a column
+  Label.query().latest()
 
   // @ts-expect-error a required field is missing
   Post.create({ userId: 1, title: 'a' })
