@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { after, before, test as nodeTest } from 'node:test'
 import type { App } from './app.ts'
-import { closeRealDatabase, protectDatabases, realDatabaseOf } from './database/connection.ts'
+import { connectionOptions, openDatabase, protectDatabases } from './database/connection.ts'
 import type { Database } from './database/connection.ts'
 import { takeTestDatabase } from './database/test-databases.ts'
 import { alreadyEnded } from './database/transaction.ts'
@@ -46,16 +46,19 @@ export function createTest(app: App, { usesRealDatabase = false }: CreateTestOpt
   const hasDatabase = app.settings.databaseUrl !== undefined
   let needsHooks = hasDatabase
 
-  let taken: Awaited<ReturnType<typeof takeTestDatabase>> | undefined
+  let taken: { database: Database; close(): Promise<void> } | undefined
   const addHooks = () => {
-    if (!usesRealDatabase) {
+    if (usesRealDatabase) {
+      const database = openDatabase(connectionOptions(app), app.system.log)
+      taken = { database, close: () => database.close() }
+    } else {
       const take = async () => {
         taken = await takeTestDatabase(app)
       }
       before(take, { timeout: LONGEST_PREPARATION })
     }
     // Waits for a query that was cancelled. Else the process ends before Postgres hears of the cancel.
-    after(() => (usesRealDatabase ? closeRealDatabase(app) : taken?.close()), { timeout: LONGEST_CLEANUP })
+    after(() => taken?.close(), { timeout: LONGEST_CLEANUP })
   }
   // The first test can be in a `describe`, and a hook that is added there belongs only to that `describe`.
   const forWholeFile = AsyncLocalStorage.snapshot()
@@ -67,14 +70,13 @@ export function createTest(app: App, { usesRealDatabase = false }: CreateTestOpt
 
     const [options, run] = rest.length === 1 ? [{}, rest[0]] : rest
     void nodeTest(name, { timeout: options.timeout ?? DEFAULT_TIMEOUT }, ({ signal }) => {
-      if (hasDatabase && !usesRealDatabase && taken === undefined) {
+      if (hasDatabase && taken === undefined) {
         throw new Error(
           'This test has no database, because the first test of the file began inside another test. ' +
             'Put the tests at the top level of the file or in a `describe`.',
         )
       }
-      const database = usesRealDatabase && hasDatabase ? realDatabaseOf(app) : taken?.database
-      return runTest(app, database, usesRealDatabase, signal, async () => run({ client: new TestClient(app) }))
+      return runTest(app, taken?.database, usesRealDatabase, signal, async () => run({ client: new TestClient(app) }))
     })
   }
 }
