@@ -1,7 +1,7 @@
 import assert, { AssertionError } from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test as nodeTest } from 'node:test'
+import { after, describe, test as nodeTest } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import pg from 'pg'
 import { run } from '../src/console.ts'
@@ -142,11 +142,13 @@ test('checks where a redirect goes', async ({ client }) => {
   assert.throws(() => shown.assertRedirect(), AssertionError)
 })
 
-test('leaves a listener on the signal of a request', async ({ client }) => {
-  ;(await client.get('/listen')).assertOk()
-})
-nodeTest('does not abort the signal of a request when its test passes', () => {
-  assert.equal(hasAborted, false)
+describe('does not abort the signal of a request when its test passes', () => {
+  // Not `afterEach`: it runs before Node aborts its own signal of the test.
+  after(() => assert.equal(hasAborted, false))
+
+  test('leaves a listener on the signal of a request', async ({ client }) => {
+    ;(await client.get('/listen')).assertOk()
+  })
 })
 
 for (const turn of ['first', 'second']) {
