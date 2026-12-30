@@ -312,6 +312,17 @@ test('commits when the log of a timeout tries a query', async () => {
   assert.deepEqual(await names(), ['a'])
 })
 
+test('logs a HEAD that passes its deadline before its answer', async () => {
+  const { app, messages } = appWith(async () => {
+    await wait(150)
+    return new Response('ok')
+  })
+
+  assert.equal((await send(app, '/', { method: 'HEAD' })).status, 503)
+
+  assert.deepEqual(messages(), [DEADLINE_LINE])
+})
+
 test('limits the cleanup behind a HEAD', async () => {
   const { app, messages } = appWith(
     () =>

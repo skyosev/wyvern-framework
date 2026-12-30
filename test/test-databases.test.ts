@@ -314,7 +314,7 @@ for (const [place, { importOfTest, pathOfApp }] of Object.entries({
 
     assert.deepEqual(await queryOnce(url, "select tablename from pg_tables where schemaname = 'public'"), [])
     assert.equal(status, 1)
-    assert.match(readFileSync(join(folder, 'problem.txt'), 'utf8'), /migrate/)
+    assert.match(readFileSync(join(folder, 'problem.txt'), 'utf8'), /would change the real database/)
   })
 }
 

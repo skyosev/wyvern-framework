@@ -45,6 +45,7 @@ await inCommand(appWithDatabase, createTables)
 await prepareTestDatabases(appWithDatabase)
 const testWithDatabase = createTest(appWithDatabase)
 
+let hasAborted: boolean | undefined
 const { app } = makeApp({
   env: { APP_URL: 'https://example.com' },
   web(route) {
@@ -61,6 +62,13 @@ const { app } = makeApp({
     route.get('/two', withCookies('b=2; Expires=Wed, 01 Jan 2200 00:00:00 GMT', 'c=x=y'))
     route.get('/fail', () => new Response('the start of the body', { status: 500 }))
     route.get('/go', () => new Response(null, { status: 303, headers: { location: '/posts/1' } }))
+    route.get('/listen', (request) => {
+      hasAborted = false
+      request.signal.addEventListener('abort', () => {
+        hasAborted = true
+      })
+      return new Response('ok')
+    })
   },
 })
 const test = createTest(app)
@@ -132,6 +140,13 @@ test('checks where a redirect goes', async ({ client }) => {
 
   const shown = await client.get('/posts')
   assert.throws(() => shown.assertRedirect(), AssertionError)
+})
+
+test('leaves a listener on the signal of a request', async ({ client }) => {
+  ;(await client.get('/listen')).assertOk()
+})
+nodeTest('does not abort the signal of a request when its test passes', () => {
+  assert.equal(hasAborted, false)
 })
 
 for (const turn of ['first', 'second']) {

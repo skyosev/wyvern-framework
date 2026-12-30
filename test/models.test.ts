@@ -170,6 +170,19 @@ test('names the column of an invalid date', async (t) => {
   })
 })
 
+test('writes back a time that Postgres holds as infinity', async () => {
+  await inCommand(app, async () => {
+    const { id } = await addPost()
+    await db.sql`update posts set published_at = 'infinity'`
+
+    const post = await Post.findOrFail(id)
+    await post.update({ publishedAt: post.publishedAt })
+  })
+
+  const { rows } = await client.query("select published_at = 'infinity' as is_infinity from posts")
+  assert.deepEqual(rows, [{ is_infinity: true }])
+})
+
 test('reads back the same moment', async () => {
   const moment = '2026-03-29T01:30:00.123Z'
   const time = Date.parse(moment)
