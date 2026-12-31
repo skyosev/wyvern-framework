@@ -98,7 +98,9 @@ export function checkDirection(direction: string): void {
 }
 
 /** The relationship with one step more. A step can leave out the row that a `belongsTo` promises. */
-export function derive(declaration: Declaration, step: Step, isList = declaration.isList): Declaration {
+export function derive(declaration: Declaration, step: Step): Declaration {
+  const addsList = step.kind === 'through' && step.next.isList
+  const isList = step.kind !== 'one' && (declaration.isList || addsList)
   return { ...declaration, steps: [...declaration.steps, step], isList, isRequired: false }
 }
 
@@ -138,10 +140,17 @@ export function joinColumns(table: Described, alias: string): Expression {
   return sql.join(columns)
 }
 
+/** The columns that the relationship fills itself. */
+function setColumns({ relatedKey, fixed, join }: Declaration): string[] {
+  const names = [relatedKey, ...Object.keys(fixed)]
+  return join === undefined ? names : [...names, join.relatedKey]
+}
+
 /** What `join` of a related model holds. The two models have the keys, and the declaration has the fixed values. */
-export function joinRowNames({ join, relatedKey, fixed }: Declaration): string[] {
+export function joinRowNames(declaration: Declaration): string[] {
+  const { join } = declaration
   if (join === undefined) return []
-  const known = [relatedKey, join.relatedKey, ...Object.keys(fixed)]
+  const known = setColumns(declaration)
   return Object.keys(join.table.columns).filter((name) => !known.includes(name))
 }
 
@@ -323,12 +332,12 @@ export function isGiven(values: object, name: string): boolean {
 
 /** The types refuse these names too, but only in an object that is written in the call. */
 export function refuseSetValues(
-  { related, relatedKey, fixed }: Declaration,
+  declaration: Declaration,
   method: string,
   values: Readonly<Record<string, unknown>>,
-  alsoSet: readonly string[] = [],
 ): void {
-  const refused = [relatedKey, ...Object.keys(fixed), ...alsoSet].find((name) => isGiven(values, name))
+  const { related } = declaration
+  const refused = setColumns(declaration).find((name) => isGiven(values, name))
   if (refused === undefined) return
   throw new Error(`The relationship to ${related.name} sets ${refused} itself, so ${method} cannot take it.`)
 }

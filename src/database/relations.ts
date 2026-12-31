@@ -219,7 +219,7 @@ export class Relation<T, M, R, J extends boolean = false, A extends boolean = fa
 
   /** The first of the related rows, in the order that `order` gives. */
   one(order: (query: Order<R>) => unknown): Relation<M | null, M, R, J> {
-    return new Relation(this.#owner, derive(this.#declaration, { kind: 'one', order }, false))
+    return new Relation(this.#owner, derive(this.#declaration, { kind: 'one', order }))
   }
 
   /** The related rows of the related rows. */
@@ -232,8 +232,7 @@ export class Relation<T, M, R, J extends boolean = false, A extends boolean = fa
     if (declaration.join !== undefined || step.join !== undefined) {
       throw new WrongRelationship('through cannot take a relationship with join rows.')
     }
-    const isList = declaration.isList || step.isList
-    return new Relation(owner, derive(declaration, { kind: 'through', next: step }, isList)) as Through<T, X>
+    return new Relation(owner, derive(declaration, { kind: 'through', next: step })) as Through<T, X>
   }
 }
 

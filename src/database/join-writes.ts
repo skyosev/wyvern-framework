@@ -100,7 +100,7 @@ export class Links {
 
   /** Creates a related model and its link. */
   async create(values: object, join: StoredModel = {}): Promise<object> {
-    refuseSetValues(this.#declaration, 'create', join, [this.#relatedKey])
+    refuseSetValues(this.#declaration, 'create', join)
     const joinValues = storedValues(this.#table, join, [])
     return currentDatabase().transaction(async () => {
       const model = (await this.#declaration.related.create(values)) as StoredModel

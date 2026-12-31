@@ -256,7 +256,7 @@ class Model<C extends Columns> {
     // Without an order, the row with the lowest `id` is the one.
     const withoutOrder = () => {}
     const rows = ownedRows(this, related, relatedKey, options)
-    return new Writable(this, derive(rows, { kind: 'one', order: withoutOrder }, false))
+    return new Writable(this, derive(rows, { kind: 'one', order: withoutOrder }))
   }
 
   hasMany<Related extends ModelClass, K extends keyof KeysOf<InstanceType<Related>> & string>(
