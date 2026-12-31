@@ -280,8 +280,12 @@ function planValue(owner: StoredModel, name: string, value: unknown, plan: Plan)
   const relation = owner[name] as object
   plan.assignments.push({
     check() {
-      if (!Object.hasOwn(owner, name)) return
-      throw new Error(`${owner.constructor.name}.${name} was loaded by another call in the meantime.`)
+      const label = `${owner.constructor.name}.${name}`
+      if (Object.hasOwn(owner, name)) throw new Error(`${label} was loaded by another call in the meantime.`)
+      if (!Object.hasOwn(relation, 'value')) return
+      throw new Error(
+        `${label} gives a relationship that is already loaded under another name. Read the model again to load it.`,
+      )
     },
     apply() {
       Object.defineProperty(relation, 'value', { value, enumerable: true })

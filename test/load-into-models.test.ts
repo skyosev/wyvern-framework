@@ -11,6 +11,14 @@ class Category extends model('categories', { id: id(), parentId: integer().nulla
   get children() {
     return this.hasMany(Category, 'parentId')
   }
+
+  get directChildren() {
+    return this.hasMany(Category, 'parentId')
+  }
+
+  get subcategories() {
+    return this.children
+  }
 }
 
 const { url, client } = await ownDatabase()
@@ -253,6 +261,21 @@ test('refuses a relationship that another call loads between two queries', async
 
     await assert.rejects(waiting, { message: 'Post.user was loaded by another call in the meantime.' })
     assert.equal(Object.hasOwn(post, 'comments'), false)
+  })
+})
+
+test('changes nothing when a getter gives a relationship that is loaded under another name', async () => {
+  await inCommand(app, async () => {
+    for (const parentId of [null, 1]) await Category.create({ parentId })
+    const category = await Category.query().with('children').findOrFail(1)
+
+    await assert.rejects(category.load((c) => c.with('directChildren', 'subcategories')), {
+      message:
+        'Category.subcategories gives a relationship that is already loaded under another name. ' +
+        'Read the model again to load it.',
+    })
+
+    assert.deepEqual(Object.keys(category), ['id', 'parentId', 'children'])
   })
 })
 
