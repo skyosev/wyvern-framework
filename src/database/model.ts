@@ -6,7 +6,7 @@ import { currentDatabase, parameter } from './connection.ts'
 import type { JoinRow, JoinTable, SentJoin } from './join-tables.ts'
 import { changesColumn, loadInto, sentWith, whileChanging } from './loading.ts'
 import { loadedMorphs, MorphTo } from './morph-to.ts'
-import { Query } from './query.ts'
+import { loaderOf, Query } from './query.ts'
 import type { Loader, Loads } from './query.ts'
 import { derive } from './related-rows.ts'
 import type { Declaration, Expression } from './related-rows.ts'
@@ -478,16 +478,15 @@ async function updateRow(model: ModelDefinition, id: unknown, values: object): P
   return readRow(model, updated)
 }
 
-/** The query only collects what to load. It never runs. */
 async function loadModels(
   model: ModelDefinition,
   models: readonly object[],
   refine: (query: any) => unknown,
   method: 'load' | 'loadMissing',
 ): Promise<void> {
-  // `new Query` outside a scope would name `query()` in its error.
+  // `loaderOf` outside a scope would name `query()` in its error.
   currentScope(`${model.name}.${method}()`)
-  const query = new Query(model)
+  const query = loaderOf(model)
   if (refine(query) !== query) throw new Error(`The callback of ${method} must return the query that it gets.`)
   await loadInto(models, query, method === 'load' ? 'all' : 'missing')
 }

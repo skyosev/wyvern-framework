@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { id, integer, model } from '../src/index.ts'
+import type { Query } from '../src/index.ts'
 import { addComment, addPost, addUser, createBlogTables } from './blog.ts'
 import { databaseApp, inCommand, ownDatabase, recordStatements, watchStatements } from './database.ts'
 import { idsOf, sentBy } from './helpers.ts'
@@ -283,6 +284,24 @@ test('names load and loadMissing outside a scope', async () => {
   })
   await assert.rejects(Post.loadMissing([post], (p) => p.with('user')), {
     message: 'Post.loadMissing() was called outside a request, a command and a test.',
+  })
+})
+
+test('does not run the query of the callback', async (t) => {
+  await inCommand(app, async () => {
+    const post = await addPost()
+    const statements = recordStatements(t)
+    for (const method of ['load', 'loadMissing'] as const) {
+      let result: Promise<unknown> | undefined
+      await post[method]((query) => {
+        result = (query as unknown as Query<any, any>).get()
+        return query
+      })
+      await assert.rejects(result!, {
+        message: 'This query of Post only says what to load with a model, so it cannot run.',
+      })
+    }
+    assert.deepEqual(statements, [])
   })
 })
 

@@ -281,6 +281,8 @@ interface SelectedAggregate extends RelatedAggregate {
   readonly alias: string
 }
 
+/** A query that collects what to load into models that were already read. */
+export let loaderOf: (model: ModelDefinition) => Query<any, any>
 export let loadsOf: (query: Query<any, any>) => ReadonlyMap<string, Load>
 export let aggregatesOf: (query: Query<any, any>) => ReadonlyMap<string, RelatedAggregate>
 /** The present values of the aggregates by the name of their property, for each `id` whose row exists. */
@@ -305,8 +307,8 @@ export class Query<M, R> extends Conditions<M, R> {
   readonly #declaration: Declaration | undefined
   /** Of a model, of one owner, or of the key `o.key` when the query only says what to load. */
   readonly #rows: Rows
-  /** Whether the query only says what to load, for owners that it does not know. */
-  readonly #onlyLoads: boolean
+  /** Whether the query only says what to load, for a relationship or for models that were already read. */
+  #onlyLoads: boolean
   readonly #madeIn: Scope['transaction']
   readonly #loads = new Map<string, Load>()
   /** By the name of the property. */
@@ -333,6 +335,11 @@ export class Query<M, R> extends Conditions<M, R> {
     define('withAvg', ofColumn('avg'))
     define('withMin', ofColumn('min'))
     define('withMax', ofColumn('max'))
+    loaderOf = (model) => {
+      const query = new Query<any, any>(model)
+      query.#onlyLoads = true
+      return query
+    }
     loadsOf = (query) => query.#loads
     aggregatesOf = (query) => query.#aggregates
     readAggregates = (query, ids) => query.#readAggregates(ids)
