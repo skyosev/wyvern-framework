@@ -4,7 +4,7 @@ import type { Described } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import { joinSetter } from './loading.ts'
 import { assignmentsOf, isModel } from './model.ts'
-import { checkDeclaration, joinColumns, refuseSetValues, whereAll } from './related-rows.ts'
+import { checkDeclaration, isGiven, joinColumns, refuseSetValues, whereAll } from './related-rows.ts'
 import type { Declaration, Expression } from './related-rows.ts'
 
 type StoredModel = Record<string, unknown>
@@ -88,7 +88,7 @@ export class Links {
   async updateJoin(item: unknown, given: StoredModel): Promise<boolean> {
     const id = this.#idOf(item)
     if (id === undefined) throw this.#notAnItem('updateJoin', 'an id or a model')
-    if (given[this.#relatedKey] !== undefined) {
+    if (isGiven(given, this.#relatedKey)) {
       throw new Error(`${this.#table.name}.${this.#relatedKey} names the link, so updateJoin cannot change it.`)
     }
     refuseSetValues(this.#declaration, 'updateJoin', given)

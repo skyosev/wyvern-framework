@@ -316,6 +316,11 @@ function checkJoin(declaration: Declaration, { table, relatedKey }: NonNullable<
   }
 }
 
+/** `undefined` counts as left out. A column can have the name of a method that every object inherits. */
+export function isGiven(values: object, name: string): boolean {
+  return Object.hasOwn(values, name) && (values as Record<string, unknown>)[name] !== undefined
+}
+
 /** The types refuse these names too, but only in an object that is written in the call. */
 export function refuseSetValues(
   { related, relatedKey, fixed }: Declaration,
@@ -323,7 +328,7 @@ export function refuseSetValues(
   values: Readonly<Record<string, unknown>>,
   alsoSet: readonly string[] = [],
 ): void {
-  const refused = [relatedKey, ...Object.keys(fixed), ...alsoSet].find((name) => values[name] !== undefined)
+  const refused = [relatedKey, ...Object.keys(fixed), ...alsoSet].find((name) => isGiven(values, name))
   if (refused === undefined) return
   throw new Error(`The relationship to ${related.name} sets ${refused} itself, so ${method} cannot take it.`)
 }

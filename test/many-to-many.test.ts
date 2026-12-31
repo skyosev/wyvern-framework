@@ -692,6 +692,43 @@ test('refuses values that the relationship sets', async (t) => {
   })
 })
 
+test('takes a key with the name of a method that every object has', async () => {
+  const badges = joinTable('badges', { userId: integer(), toString: integer(), note: integer().nullable() })
+  class Holder extends model('users', { id: id() }) {
+    get badges() {
+      return this.belongsToMany(Badge, badges, 'userId', 'toString')
+    }
+  }
+  class Badge extends model('roles', { id: id(), name: string() }) {
+    get holders() {
+      return this.belongsToMany(Holder, badges, 'toString', 'userId')
+    }
+  }
+  await client.query('create table badges (user_id bigint, to_string bigint, note bigint)')
+
+  await inCommand(app, async () => {
+    await addUserAndRoles()
+    const holder = await Holder.findOrFail(1)
+    const badge = await Badge.findOrFail(2)
+
+    await holder.badges.attach({ toString: 1 })
+    await badge.holders.attach({ userId: 1 })
+    assert.equal(await holder.badges.updateJoin(1, { note: 5 }), true)
+    assert.equal(await badge.holders.updateJoin(1, { note: 6 }), true)
+    await holder.badges.create({ name: 'Audit' }, { note: 7 })
+
+    const { rows } = await client.query('select * from badges order by to_string')
+    assert.deepEqual(rows, [
+      { user_id: '1', to_string: '1', note: '5' },
+      { user_id: '1', to_string: '2', note: '6' },
+      { user_id: '1', to_string: '4', note: '7' },
+    ])
+    await assert.rejects(holder.badges.updateJoin(1, { toString: 2 } as any), {
+      message: 'badges.toString names the link, so updateJoin cannot change it.',
+    })
+  })
+})
+
 test('writes the times', async () => {
   await inCommand(app, async () => {
     await addUserAndRoles()
