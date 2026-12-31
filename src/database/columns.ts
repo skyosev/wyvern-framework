@@ -34,6 +34,8 @@ export interface Column<T, F extends Flags> {
 
 export type Columns = Record<string, Column<any, any>>
 
+export type StoredModel = Record<string, unknown>
+
 /** A model or a join table. */
 export interface Described {
   readonly name: string
@@ -179,6 +181,6 @@ export function isTaken(model: ModelDefinition, name: string): boolean {
   return name in model.prototype || Object.hasOwn(model.columns, name)
 }
 
-export function modelFrom(model: ModelDefinition, row: Record<string, unknown>): Record<string, unknown> {
+export function modelFrom(model: ModelDefinition, row: Record<string, unknown>): StoredModel {
   return Object.assign(new model(FROM_DATABASE), readRow(model, row))
 }

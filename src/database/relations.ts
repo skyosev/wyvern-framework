@@ -1,3 +1,4 @@
+import type { StoredModel } from './columns.ts'
 import { Links } from './join-writes.ts'
 import type { Changes } from './join-writes.ts'
 import { readOne } from './loading.ts'
@@ -17,20 +18,16 @@ export declare const element: unique symbol
 export declare const chosen: unique symbol
 export declare const aggregates: unique symbol
 
-type AnyRelation = { readonly [relation]: { result: any; model: any; row: any; joined: any; always: any } }
-type AnyMorph = { readonly [morph]: { typeKey: any; kinds: any; empty: any } }
+type AnyRelation = Pick<Relation<any, any, any, any, any>, typeof relation>
+type AnyMorph = Pick<MorphTo<any, any, any>, typeof morph>
 
-export type RelationNames<M> = { [K in keyof M]: M[K] extends AnyRelation ? K : never }[keyof M]
+export type RelationNames<M> = KeysWith<M, AnyRelation>
 /** Relationships whose related model is one of several kinds. */
-export type MorphNames<M> = { [K in keyof M]: M[K] extends AnyMorph ? K : never }[keyof M]
-export type AnyNames<M> = { [K in keyof M]: M[K] extends AnyRelation | AnyMorph ? K : never }[keyof M]
+export type MorphNames<M> = KeysWith<M, AnyMorph>
+export type AnyNames<M> = KeysWith<M, AnyRelation | AnyMorph>
 /** Relationships that always have a model. A condition would make their type wrong, so their callback only loads. */
-export type AlwaysNames<M> = {
-  [K in keyof M]: M[K] extends { readonly [relation]: { always: true } } ? K : never
-}[keyof M]
-export type FilterableNames<M> = {
-  [K in keyof M]: M[K] extends { readonly [relation]: { always: false } } ? K : never
-}[keyof M]
+export type AlwaysNames<M> = KeysWith<M, { readonly [relation]: { always: true } }>
+export type FilterableNames<M> = KeysWith<M, { readonly [relation]: { always: false } }>
 
 export type RelatedOf<X> = X extends { readonly [relation]: { model: infer M } } ? M : never
 export type RelatedRow<X> = X extends { readonly [relation]: { row: infer R } } ? R : never
@@ -142,8 +139,7 @@ export type Names<K extends readonly unknown[], Valid> = number extends K['lengt
           : OneExactNameOf<Valid>
       }
 
-/** The columns that store a key like `V`: numbers with numbers, text with text. */
-export type KeysLike<S, V> = { [K in keyof S]: S[K] extends V ? K : never }[keyof S]
+export type KeysWith<T, V> = { [K in keyof T]: T[K] extends V ? K : never }[keyof T]
 
 /** Refuses a name that `R` does not have, one that the relationship sets itself, and a value that can be missing. */
 type Fixed<W, R, Set> = {
@@ -164,12 +160,10 @@ export type CheckFixed<O, R, Set> = [O] extends [{ readonly where: infer W exten
 type Filtered<T> = T extends readonly any[] ? T : T | null
 
 /** A relationship without join rows, which have no place in the result of `through`. */
-type PlainRelation = { readonly [relation]: { result: any; model: any; row: any; joined: false; always: any } }
+type PlainRelation = Pick<Relation<any, any, any, false, any>, typeof relation>
 type Through<T, Next> = Next extends { readonly [relation]: { result: infer T2; model: infer M2; row: infer R2 } }
   ? Relation<T extends readonly any[] ? M2[] : T2 extends readonly any[] ? M2[] : M2 | null, M2, R2>
   : never
-
-type StoredModel = Record<string, unknown>
 
 /** Not a method, because applications have relationships too. */
 export let partsOf: (relation: Relation<any, any, any, any, any>) => {
@@ -237,14 +231,13 @@ export class Relation<T, M, R, J extends boolean = false, A extends boolean = fa
 }
 
 /** `V` is the type of the values that a new related row still needs. */
-export class Writable<T, M, R, V> extends Relation<T, M, R> {
+export class Writable<T, M, R, V extends object> extends Relation<T, M, R> {
   /** Creates a related row with the key of this model and the fixed values. */
   async create(values: V): Promise<M> {
     const { owner, declaration } = partsOf(this)
     checkDeclaration(declaration)
     const { related, ownKey, relatedKey, fixed } = declaration
-    const given = values as StoredModel
-    refuseSetValues(declaration, 'create', given)
+    refuseSetValues(declaration, 'create', values)
 
     const key = owner[ownKey]
     if (key === null) {
@@ -253,7 +246,7 @@ export class Writable<T, M, R, V> extends Relation<T, M, R> {
           `so nothing can be created through its relationship to ${related.name}.`,
       )
     }
-    return (await related.create({ ...given, ...fixed, [relatedKey]: key })) as M
+    return (await related.create({ ...values, ...fixed, [relatedKey]: key })) as M
   }
 }
 
@@ -261,10 +254,18 @@ export class Writable<T, M, R, V> extends Relation<T, M, R> {
  * `M` is a related model with its join row, and `P` one without it. `V` is what a new related model needs, `I` what
  * names one link, `J` the values of a join row, and `New` the argument of `create` for the join row.
  */
-export class ManyToMany<M, P, R, V, I, J, New extends unknown[]> extends Relation<M[], M, R, true> {
+export class ManyToMany<
+  M,
+  P,
+  R,
+  V extends object,
+  I,
+  J,
+  New extends [join?: object | undefined],
+> extends Relation<M[], M, R, true> {
   /** Creates a related model and its link. */
   async create(values: V, ...[join]: New): Promise<M> {
-    return (await new Links(partsOf(this)).create(values as object, join as StoredModel | undefined)) as M
+    return (await new Links(partsOf(this)).create(values, join)) as M
   }
 
   /** Adds links. Fails when one of them exists. */
@@ -294,7 +295,7 @@ export class ManyToMany<M, P, R, V, I, J, New extends unknown[]> extends Relatio
 
   /** Changes one join row. Gives `false` when there is no such link. */
   async updateJoin(item: number | P, values: Partial<J>): Promise<boolean> {
-    return new Links(partsOf(this)).updateJoin(item, values as StoredModel)
+    return new Links(partsOf(this)).updateJoin(item, values)
   }
 }
 

@@ -2,9 +2,8 @@ import { sql } from 'kysely'
 import { columnOf, readInteger } from './columns.ts'
 import type { ColumnKind } from './columns.ts'
 import type { ModelDefinition } from './model.ts'
-import type { Conditions } from './query.ts'
 import { columnAt, relatedExists, relatedValue, targetOf } from './related-rows.ts'
-import type { Expression } from './related-rows.ts'
+import type { Expression, Refine } from './related-rows.ts'
 import { singleDeclarationOf } from './relations.ts'
 
 /** What a query computes for each of its models from the related rows. */
@@ -21,15 +20,13 @@ export interface RelatedAggregate {
 
 export type AggregateFunction = 'sum' | 'avg' | 'min' | 'max'
 
-const SUMMED_KINDS: readonly ColumnKind[] = ['integer', 'decimal']
+const SUMMED_KINDS = ['integer', 'decimal'] as const satisfies readonly ColumnKind[]
+export type SummedKind = (typeof SUMMED_KINDS)[number]
 /** Postgres has no `min` and `max` for them. */
-const UNORDERED_KINDS: readonly ColumnKind[] = ['boolean', 'json']
+const UNORDERED_KINDS = ['boolean', 'json'] as const satisfies readonly ColumnKind[]
+export type UnorderedKind = (typeof UNORDERED_KINDS)[number]
 
-export function countOf(
-  model: ModelDefinition,
-  name: string,
-  refine?: (query: Conditions<any, any>) => unknown,
-): RelatedAggregate {
+export function countOf(model: ModelDefinition, name: string, refine?: Refine): RelatedAggregate {
   const property = `${name}Count`
   return {
     property,
@@ -82,7 +79,9 @@ function checkColumn(model: ModelDefinition, aggregate: AggregateFunction, colum
   if (isHidden) throw new Error(`${model.name}.${column} is a hidden column.`)
 
   const needsNumber = aggregate === 'sum' || aggregate === 'avg'
-  const isPossible = needsNumber ? column !== 'id' && SUMMED_KINDS.includes(kind) : !UNORDERED_KINDS.includes(kind)
+  const isPossible = needsNumber
+    ? column !== 'id' && SUMMED_KINDS.some((each) => each === kind)
+    : !UNORDERED_KINDS.some((each) => each === kind)
   if (!isPossible) {
     throw new Error(`with${capitalized(aggregate)} cannot take the column ${model.name}.${column}.`)
   }

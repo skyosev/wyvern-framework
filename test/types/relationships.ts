@@ -1,6 +1,6 @@
 // Compiled and never run. An expected error that does not come is an error too, so the compiler checks both functions.
-import type { Json, Request } from '../../src/index.ts'
-import { id, integer, json, model } from '../../src/index.ts'
+import type { Json, ManyToMany, Request, Writable } from '../../src/index.ts'
+import { id, integer, json, model, string } from '../../src/index.ts'
 import { Comment, Image, Owner, Pair, Post, Role, roleUser, Tag, User, Video } from './blog.ts'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -14,8 +14,46 @@ class JsonKind extends model('json_kinds', {
   parentId: integer(),
 }) {}
 
+class Numbered extends model('numbered', {
+  id: id(),
+  1: string(),
+  2: integer(),
+  kind: string<'post'>(),
+}) {
+  get 3() {
+    return this.hasMany(Comment, 'commentableId')
+  }
+
+  get 4() {
+    return this.belongsTo(User, 'id')
+  }
+
+  get 5() {
+    return this.morphTo('kind', 'id', { post: Post })
+  }
+}
+
+class Quoted extends model('quoted', {
+  id: id(),
+  '1': string(),
+  '2': integer(),
+}) {
+  get '3'() {
+    return this.hasMany(Comment, 'commentableId', { ownKey: '2' })
+  }
+}
+
+// An interface has no index signature, so a type that needs one refuses it.
+interface CommentInput {
+  body: string
+}
+
 declare const jsonKind: JsonKind
 declare const letters: Owner['letters']
+declare const quoted: Quoted
+declare const numbered: Numbered
+declare const numberedRows: Writable<Numbered[], Numbered, { 1: string; createdAt: Date }, CommentInput>
+declare const joinedByInterface: ManyToMany<Comment, Comment, any, CommentInput, number, CommentInput, [CommentInput?]>
 
 export async function valid(request: Request, post: Post, user: User, tag: Tag, role: Role, flag: boolean) {
   // nested, filtered, ordered, limited
@@ -289,6 +327,16 @@ export async function valid(request: Request, post: Post, user: User, tag: Tag, 
   const more = await withParent.load((c) => c.with('user'))
   more.user.value.name
   if (more.commentableType === 'post') more.commentable.value?.tags.value
+
+  // a number in quotes is a name like any other
+  Quoted.query().where('1', 'a').orWhere('1', 'a').orderBy('1').latest('1')
+  Quoted.query().whereHas('3').whereDoesntHave('3').whereCount('3', '>', 1).with('3', (found) => found).withCount('3')
+  quoted.only('1')
+  post.belongsTo(Quoted, 'userId', { relatedKey: '2' })
+
+  // the types of an application can be interfaces
+  await numberedRows.create({ body: 'a' })
+  await joinedByInterface.create({ body: 'a' }, { body: 'a' })
 }
 
 interface NotExact {
@@ -449,4 +497,59 @@ export async function invalid(post: Post, user: User, role: Role, names: NotExac
     // @ts-expect-error one type column says nothing about the other
     pair.b.value?.title
   }
+
+  // The names of columns and relationships are text, also where JavaScript would take a number.
+  // @ts-expect-error a number as the name of a column
+  Numbered.query().where(1, 'a')
+  // @ts-expect-error a number as the name of a column that is compared
+  Numbered.query().where(1, '=', 'a')
+  // @ts-expect-error a number as the name of a column with an order
+  Numbered.query().where(1, 'like', 'a%')
+  // @ts-expect-error a number as the name of a column with a list
+  Numbered.query().where(1, 'in', ['a'])
+  // @ts-expect-error a number as the name of a column
+  Numbered.query().orWhere(1, 'a')
+  // @ts-expect-error a number as the name of a column that is compared
+  Numbered.query().orWhere(1, '=', 'a')
+  // @ts-expect-error a number as the name of a column with an order
+  Numbered.query().orWhere(1, 'like', 'a%')
+  // @ts-expect-error a number as the name of a column with a list
+  Numbered.query().orWhere(1, 'in', ['a'])
+  // @ts-expect-error a number as the name of a column
+  Numbered.query().orderBy(1)
+  // @ts-expect-error a number as the name of a column
+  Numbered.query().latest(1)
+  // @ts-expect-error a number as the name of a column
+  numberedRows.one((rows) => rows.orderBy(1))
+  // @ts-expect-error a number as the name of a column
+  numberedRows.one((rows) => rows.latest(1))
+  // @ts-expect-error a number as the name of a column
+  numbered.only(1)
+  // @ts-expect-error a number as the name of a key
+  post.belongsTo(Numbered, 'userId', { relatedKey: 2 })
+  // @ts-expect-error a number as the name of a key
+  numbered.hasMany(Comment, 'commentableId', { ownKey: 2 })
+  // @ts-expect-error a number as the name of a relationship
+  Numbered.query().whereHas(3)
+  // @ts-expect-error a number as the name of a relationship with several kinds of parent
+  Numbered.query().whereHas(5)
+  // @ts-expect-error a number as the name of a relationship
+  Numbered.query().whereDoesntHave(3)
+  // @ts-expect-error a number as the name of a relationship with several kinds of parent
+  Numbered.query().whereDoesntHave(5)
+  // @ts-expect-error a number as the name of a relationship
+  Numbered.query().whereCount(3, '>', 1)
+  // @ts-expect-error a number as the name of a relationship that can be filtered
+  Numbered.query().with(3, (found) => found)
+  // @ts-expect-error a number as the name of a relationship that always has a model
+  Numbered.query().with(4, (found) => found)
+  // @ts-expect-error a number as the name of a relationship with several kinds of parent
+  Numbered.query().with(5, { post: (posts) => posts })
 }
+
+// @ts-expect-error values that are no object
+export type WritesText = Writable<Comment[], Comment, any, string>
+// @ts-expect-error values that are no object
+export type LinksText = ManyToMany<Comment, Comment, any, string, number, object, []>
+// @ts-expect-error a join row that is no object
+export type JoinsText = ManyToMany<Comment, Comment, any, object, number, object, [string]>

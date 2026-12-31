@@ -1,14 +1,12 @@
 import { sql } from 'kysely'
 import { columnOf } from './columns.ts'
+import type { StoredModel } from './columns.ts'
 import { parameter } from './connection.ts'
 import { readOne } from './loading.ts'
 import type { ModelDefinition } from './model.ts'
-import type { Conditions } from './query.ts'
 import { columnAt, relatedExists } from './related-rows.ts'
-import type { Declaration, Expression } from './related-rows.ts'
+import type { Declaration, Expression, Refine } from './related-rows.ts'
 import type { InstanceOf, morph } from './relations.ts'
-
-type StoredModel = Record<string, unknown>
 
 /** What a getter says about a relationship whose related model is one of several kinds. */
 export interface Morph {
@@ -97,11 +95,7 @@ export function checkMorph({ owner, typeKey, key }: Morph): void {
 }
 
 /** Whether the row at `level` has a parent, and with `conditions` one of the kinds in them that matches. */
-export function parentExists(
-  morph: Morph,
-  level: number,
-  conditions?: Record<string, ((query: Conditions<any, any>) => unknown) | undefined>,
-): Expression {
+export function parentExists(morph: Morph, level: number, conditions?: Record<string, Refine | undefined>): Expression {
   const type = columnAt({ model: morph.owner }, morph.typeKey, level)
   const matches = Object.keys(conditions ?? morph.kinds).map((kind) => {
     const isFound = relatedExists(morph.declarationOf(kind), level, conditions?.[kind])

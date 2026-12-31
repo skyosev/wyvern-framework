@@ -6,10 +6,11 @@ import type { ModelDefinition } from './model.ts'
 import { Conditions, expressionOf } from './query.ts'
 
 export type Expression = RawBuilder<unknown>
+export type Refine = (query: Conditions<any, any>) => unknown
 
 /** Each step works on the rows that the step before it gives. */
 export type Step =
-  | { readonly kind: 'filtered'; readonly refine: (query: Conditions<any, any>) => unknown }
+  | { readonly kind: 'filtered'; readonly refine: Refine }
   | { readonly kind: 'one'; readonly order: (query: Order) => unknown }
   | { readonly kind: 'through'; readonly next: Declaration }
 
@@ -46,7 +47,8 @@ export interface Rows {
   readonly key?: { readonly column: Expression; readonly value: Expression } | undefined
 }
 
-const KEY_KINDS: readonly ColumnKind[] = ['integer', 'text']
+const KEY_KINDS = ['integer', 'text'] as const satisfies readonly ColumnKind[]
+export type KeyKind = (typeof KEY_KINDS)[number]
 const CONTENTS: Record<ColumnKind, string> = {
   integer: 'whole numbers',
   text: 'text',
@@ -57,17 +59,18 @@ const CONTENTS: Record<ColumnKind, string> = {
 }
 /** What the columns of the join table start with, in a query of the relationship. */
 const JOIN_PREFIX = 'join.'
-const DIRECTIONS: readonly string[] = ['asc', 'desc']
+const DIRECTIONS = ['asc', 'desc'] as const
+export type Direction = (typeof DIRECTIONS)[number]
 
 interface OrderedColumn {
   readonly name: string
-  readonly direction: 'asc' | 'desc'
+  readonly direction: Direction
 }
 
 /** One part of an `order by`. */
 export interface Sorting {
   readonly column: Expression
-  readonly direction: 'asc' | 'desc'
+  readonly direction: Direction
   readonly nullsLast?: boolean
 }
 
@@ -80,20 +83,20 @@ export class Order<R = any> {
     this.#columns = columns
   }
 
-  orderBy(column: keyof R, direction: 'asc' | 'desc' = 'asc'): this {
+  orderBy(column: keyof R & string, direction: Direction = 'asc'): this {
     checkDirection(direction)
-    this.#columns.push({ name: column as string, direction })
+    this.#columns.push({ name: column, direction })
     return this
   }
 
-  latest(this: Order<{ createdAt: unknown }>, column?: keyof R): this
-  latest(column: keyof R): this
-  latest(column: keyof R = 'createdAt' as keyof R): this {
+  latest(this: Order<{ createdAt: unknown }>, column?: keyof R & string): this
+  latest(column: keyof R & string): this
+  latest(column: keyof R & string = 'createdAt' as keyof R & string): this {
     return this.orderBy(column, 'desc')
   }
 }
 
-export function checkDirection(direction: string): void {
+export function checkDirection(direction: Direction): void {
   if (!DIRECTIONS.includes(direction)) throw new Error(`orderBy does not know the direction "${direction}".`)
 }
 
@@ -204,12 +207,7 @@ export function rowsOf(declaration: Declaration, level: number, match: Match): R
 }
 
 /** `(select <what> …)` from the rows that are related to the row at `level`. */
-export function relatedValue(
-  what: Expression,
-  declaration: Declaration,
-  level: number,
-  refine?: (query: Conditions<any, any>) => unknown,
-): Expression {
+export function relatedValue(what: Expression, declaration: Declaration, level: number, refine?: Refine): Expression {
   const ownKey = columnAt({ model: declaration.owner }, declaration.ownKey, level)
   const refined = refine === undefined ? declaration : derive(declaration, { kind: 'filtered', refine })
   const rows = rowsOf(refined, level + 1, { one: ownKey })
@@ -220,11 +218,7 @@ export function relatedValue(
 }
 
 /** Whether a row is related to the row at `level`, and with `refine` a row that matches it. */
-export function relatedExists(
-  declaration: Declaration,
-  level: number,
-  refine?: (query: Conditions<any, any>) => unknown,
-): Expression {
+export function relatedExists(declaration: Declaration, level: number, refine?: Refine): Expression {
   const searched = refine === undefined ? withoutLastPick(declaration) : declaration
   return sql`exists ${relatedValue(sql`1`, searched, level, refine)}`
 }
@@ -299,7 +293,7 @@ export function checkDeclaration(declaration: Declaration): void {
 
   const own = columnOf(owner, ownKey).kind
   const other = columnOf(related, relatedKey).kind
-  if (own === other && KEY_KINDS.includes(own)) return
+  if (own === other && KEY_KINDS.some((kind) => kind === own)) return
 
   const reason =
     own === other ? `both hold ${CONTENTS[own]}` : `one holds ${CONTENTS[own]} and the other ${CONTENTS[other]}`
@@ -331,11 +325,7 @@ export function isGiven(values: object, name: string): boolean {
 }
 
 /** The types refuse these names too, but only in an object that is written in the call. */
-export function refuseSetValues(
-  declaration: Declaration,
-  method: string,
-  values: Readonly<Record<string, unknown>>,
-): void {
+export function refuseSetValues(declaration: Declaration, method: string, values: object): void {
   const { related } = declaration
   const refused = setColumns(declaration).find((name) => isGiven(values, name))
   if (refused === undefined) return

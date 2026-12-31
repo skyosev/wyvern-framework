@@ -1,16 +1,21 @@
 import { isHidden, readValue } from './columns.ts'
+import type { StoredModel } from './columns.ts'
 import type { Morph } from './morph-to.ts'
 import { aggregatesOf, declarationIn, isNarrowed, loadsOf, Query, readAggregates, readFor } from './query.ts'
 import { joinColumnName, joinRowNames } from './related-rows.ts'
 import type { Declaration } from './related-rows.ts'
-
-type StoredModel = Record<string, unknown>
 
 /** What one name in `with` asks for: one query, or one for each kind of related model. */
 export type Load = { readonly hasCallback: boolean } & (
   | { readonly child: Query<any, any> }
   | { readonly morph: Morph; readonly kinds: Readonly<Record<string, Query<any, any>>> }
 )
+
+/**
+ * `all` throws for a relationship that is loaded. It computes every aggregate again, also one that is there.
+ * `missing` skips what is there. Below the first level, it is always `missing`.
+ */
+type LoadMode = 'all' | 'missing'
 
 /** One result, held back until every query has succeeded. */
 interface Assignment {
@@ -59,7 +64,7 @@ export function setAggregate(model: StoredModel, name: string, value: unknown, s
  * Gives a model its join row, if the declaration has one. In `row`, its columns have the names of `joinColumns`.
  * One setter serves all rows of a result.
  */
-export function joinSetter(declaration: Declaration): (model: StoredModel, row: StoredModel) => void {
+export function joinSetter(declaration: Declaration): (model: StoredModel, row: Record<string, unknown>) => void {
   const names = joinRowNames(declaration)
   if (declaration.join === undefined || names.length === 0) return () => {}
 
@@ -96,7 +101,7 @@ export async function whileChanging(model: object, values: object, run: () => Pr
 
 /** Whether `values` give the column another value than the model has now. `undefined` counts as left out. */
 export function changesColumn(model: object, values: object, name: string): boolean {
-  const value = (values as StoredModel)[name]
+  const value = (values as Record<string, unknown>)[name]
   return value !== undefined && value !== (model as StoredModel)[name]
 }
 
@@ -111,14 +116,8 @@ function isChanging(model: object, name: string): boolean {
 /**
  * Runs one query for each relationship, or one for each kind that appears if it has several, for all models together,
  * and one for all aggregates of a level. The loaded relationship then hides the getter.
- * `all` throws for a relationship that is loaded. It computes every aggregate again, also one that is there.
- * `missing` skips what is there. Below the first level, it is always `missing`.
  */
-export async function loadInto(
-  models: readonly object[],
-  query: Query<any, any>,
-  mode: 'all' | 'missing',
-): Promise<void> {
+export async function loadInto(models: readonly object[], query: Query<any, any>, mode: LoadMode): Promise<void> {
   const owners = [...new Set(models)] as StoredModel[]
   if (mode === 'all') refuseLoaded(owners, query)
 
@@ -143,7 +142,7 @@ function refuseLoaded(owners: readonly StoredModel[], query: Query<any, any>): v
 async function planLoads(
   owners: readonly StoredModel[],
   query: Query<any, any>,
-  mode: 'all' | 'missing',
+  mode: LoadMode,
   plan: Plan,
 ): Promise<void> {
   await planAggregates(owners, query, mode, plan)
@@ -217,7 +216,7 @@ function relatedOf(owners: readonly StoredModel[], name: string, plan: Plan): St
 async function planAggregates(
   owners: readonly StoredModel[],
   query: Query<any, any>,
-  mode: 'all' | 'missing',
+  mode: LoadMode,
   plan: Plan,
 ): Promise<void> {
   const aggregates = aggregatesOf(query)

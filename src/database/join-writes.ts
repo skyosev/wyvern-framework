@@ -1,13 +1,11 @@
 import { sql } from 'kysely'
 import { columnName, readInteger, storedValues } from './columns.ts'
-import type { Described } from './columns.ts'
+import type { Described, StoredModel } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
 import { joinSetter } from './loading.ts'
 import { assignmentsOf, isModel } from './model.ts'
 import { checkDeclaration, isGiven, joinColumns, refuseSetValues, whereAll } from './related-rows.ts'
 import type { Declaration, Expression } from './related-rows.ts'
-
-type StoredModel = Record<string, unknown>
 
 /** The ids of the related models whose links a write has changed, in ascending order. */
 export interface Changes {
@@ -85,7 +83,7 @@ export class Links {
     })
   }
 
-  async updateJoin(item: unknown, given: StoredModel): Promise<boolean> {
+  async updateJoin(item: unknown, given: object): Promise<boolean> {
     const id = this.#idOf(item)
     if (id === undefined) throw this.#notAnItem('updateJoin', 'an id or a model')
     if (isGiven(given, this.#relatedKey)) {
@@ -99,7 +97,7 @@ export class Links {
   }
 
   /** Creates a related model and its link. */
-  async create(values: object, join: StoredModel = {}): Promise<object> {
+  async create(values: object, join: object = {}): Promise<object> {
     refuseSetValues(this.#declaration, 'create', join)
     const joinValues = storedValues(this.#table, join, [])
     return currentDatabase().transaction(async () => {
@@ -132,7 +130,7 @@ export class Links {
 
     // A model of another class can have a column with the name of the key.
     const isJoinRow = typeof given === 'object' && given !== null && !isModel(given)
-    const { [this.#relatedKey]: id, ...values } = (isJoinRow ? given : {}) as StoredModel
+    const { [this.#relatedKey]: id, ...values } = (isJoinRow ? given : {}) as Record<string, unknown>
     if (!Number.isSafeInteger(id)) throw this.#notAnItem(method, 'an id, a model or a join row')
     refuseSetValues(this.#declaration, method, values)
     return { id: id as number, isJoinRow: true, values: storedValues(this.#table, values, []) }
@@ -216,7 +214,7 @@ export class Links {
    * ponytail: a statement of Postgres takes 65,535 parameters, and each link needs one for each of its columns. A
    * longer list fails and changes nothing. Send it in several statements when a list gets that long.
    */
-  async #insert(items: readonly Item[], whenLinked: 'skip' | 'fail'): Promise<StoredModel[]> {
+  async #insert(items: readonly Item[], whenLinked: 'skip' | 'fail'): Promise<Record<string, unknown>[]> {
     if (items.length === 0) return []
 
     const times = storedValues(this.#table, {}, ['createdAt', 'updatedAt'])
@@ -260,7 +258,7 @@ export class Links {
     return whereAll([...own, sql`${this.#relatedId} ${sql.raw(comparison)}(${parameter(ids)})`])
   }
 
-  #idsIn(rows: readonly StoredModel[]): number[] {
+  #idsIn(rows: readonly Record<string, unknown>[]): number[] {
     return rows.map((row) => readInteger(row[LINK_ID], `${this.#table.name}.${this.#relatedKey}`))
   }
 }

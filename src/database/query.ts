@@ -29,7 +29,7 @@ import {
   targetOf,
   whereAll,
 } from './related-rows.ts'
-import type { Declaration, Expression, Rows, Sorting, Target } from './related-rows.ts'
+import type { Declaration, Direction, Expression, Rows, Sorting, Target } from './related-rows.ts'
 import { declarationOf, singleDeclarationOf } from './relations.ts'
 import type {
   Aggregate,
@@ -55,8 +55,18 @@ import type {
   SumsOf,
 } from './relations.ts'
 
-const COMPARISONS = ['=', '!=', '<', '<=', '>', '>=']
-const OPERATORS = [...COMPARISONS, 'like', 'ilike', 'in', 'not in']
+const EQUALITIES = ['=', '!='] as const
+const ORDERINGS = ['<', '<=', '>', '>='] as const
+const PATTERNS = ['like', 'ilike'] as const
+const LISTS = ['in', 'not in'] as const
+const COMPARISONS = [...EQUALITIES, ...ORDERINGS] as const
+const OPERATORS: readonly string[] = [...COMPARISONS, ...PATTERNS, ...LISTS]
+
+type Equality = (typeof EQUALITIES)[number]
+type OrderOrPattern = (typeof ORDERINGS)[number] | (typeof PATTERNS)[number]
+type ListOperator = (typeof LISTS)[number]
+type Comparison = (typeof COMPARISONS)[number]
+
 const DEFAULT_PAGE_SIZE = 15
 /** The dot keeps it apart from every column of a model. */
 const OWNER_KEY = 'owner.key'
@@ -89,27 +99,19 @@ export class Conditions<M, R> {
     this.#level = level
   }
 
-  where<K extends keyof R>(column: K, value: R[K]): this
-  where<K extends keyof R>(column: K, operator: '=' | '!=', value: R[K]): this
-  where<K extends keyof R>(
-    column: K,
-    operator: '<' | '<=' | '>' | '>=' | 'like' | 'ilike',
-    value: NonNullable<R[K]>,
-  ): this
-  where<K extends keyof R>(column: K, operator: 'in' | 'not in', values: readonly NonNullable<R[K]>[]): this
+  where<K extends keyof R & string>(column: K, value: R[K]): this
+  where<K extends keyof R & string>(column: K, operator: Equality, value: R[K]): this
+  where<K extends keyof R & string>(column: K, operator: OrderOrPattern, value: NonNullable<R[K]>): this
+  where<K extends keyof R & string>(column: K, operator: ListOperator, values: readonly NonNullable<R[K]>[]): this
   where(group: (query: Conditions<M, R>) => unknown): this
   where(...condition: unknown[]): this {
     return this.#add('and', this.#expressionFor(condition))
   }
 
-  orWhere<K extends keyof R>(column: K, value: R[K]): this
-  orWhere<K extends keyof R>(column: K, operator: '=' | '!=', value: R[K]): this
-  orWhere<K extends keyof R>(
-    column: K,
-    operator: '<' | '<=' | '>' | '>=' | 'like' | 'ilike',
-    value: NonNullable<R[K]>,
-  ): this
-  orWhere<K extends keyof R>(column: K, operator: 'in' | 'not in', values: readonly NonNullable<R[K]>[]): this
+  orWhere<K extends keyof R & string>(column: K, value: R[K]): this
+  orWhere<K extends keyof R & string>(column: K, operator: Equality, value: R[K]): this
+  orWhere<K extends keyof R & string>(column: K, operator: OrderOrPattern, value: NonNullable<R[K]>): this
+  orWhere<K extends keyof R & string>(column: K, operator: ListOperator, values: readonly NonNullable<R[K]>[]): this
   orWhere(group: (query: Conditions<M, R>) => unknown): this
   orWhere(...condition: unknown[]): this {
     return this.#add('or', this.#expressionFor(condition))
@@ -119,23 +121,26 @@ export class Conditions<M, R> {
    * Finds the rows that have a related row, and with a condition only a related row that matches it. With `kinds`, only
    * the kinds in it match.
    */
-  whereHas<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
-  whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
-  whereHas(name: PropertyKey, condition?: any): this {
-    return this.#add('and', this.#hasRelated(name as string, condition))
+  whereHas<K extends MorphNames<M> & string>(name: K, kinds?: KindConditions<M[K]>): this
+  whereHas<K extends RelationNames<M> & string>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
+  whereHas(name: string, condition?: any): this {
+    return this.#add('and', this.#hasRelated(name, condition))
   }
 
   /** Finds exactly the rows that `whereHas` with the same arguments leaves out. */
-  whereDoesntHave<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
-  whereDoesntHave<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
-  whereDoesntHave(name: PropertyKey, condition?: any): this {
-    return this.#add('and', sql`not ${this.#hasRelated(name as string, condition)}`)
+  whereDoesntHave<K extends MorphNames<M> & string>(name: K, kinds?: KindConditions<M[K]>): this
+  whereDoesntHave<K extends RelationNames<M> & string>(
+    name: K,
+    refine?: (query: RelatedConditions<M[K]>) => unknown,
+  ): this
+  whereDoesntHave(name: string, condition?: any): this {
+    return this.#add('and', sql`not ${this.#hasRelated(name, condition)}`)
   }
 
   /** Compares the number of related rows, and with `refine` only of those that match it. */
-  whereCount<K extends RelationNames<M>>(
+  whereCount<K extends RelationNames<M> & string>(
     name: K,
-    operator: '=' | '!=' | '<' | '<=' | '>' | '>=',
+    operator: Comparison,
     count: number,
     refine?: (query: RelatedConditions<M[K]>) => unknown,
   ): this {
@@ -143,7 +148,7 @@ export class Conditions<M, R> {
       throw new Error(`whereCount does not know the operator "${operator}".`)
     }
     assertSize('whereCount', count, 0)
-    const declaration = singleDeclarationOf(this.#target.model, name as string, 'whereCount', refine)
+    const declaration = singleDeclarationOf(this.#target.model, name, 'whereCount', refine)
     const found = relatedValue(sql`count(*)`, declaration, this.#level, refine)
     return this.#add('and', sql`${found} ${sql.raw(operator)} ${parameter(count)}`)
   }
@@ -215,18 +220,18 @@ export interface Loads<N> {
 export interface Loading<M, R, F extends boolean> {
   readonly [chosen]: M
 
-  with<K extends MorphNames<M>, const N extends KindQueries<M[K]>>(
+  with<K extends MorphNames<M> & string, const N extends KindQueries<M[K]>>(
     name: One<K>,
     kinds: N & Known<N, keyof KindQueries<M[K]>>,
   ): Next<F, M & LoadedMorph<M, K, N>, R>
   with<const K extends readonly string[]>(
     ...names: Names<K, AnyNames<M>>
   ): Next<F, M & LoadedNames<M, K[number] & keyof M>, R>
-  with<K extends AlwaysNames<M>, N extends RelatedOf<M[K]>>(
+  with<K extends AlwaysNames<M> & string, N extends RelatedOf<M[K]>>(
     name: One<K>,
     refine: (query: Loader<RelatedOf<M[K]>, RelatedRow<M[K]>>) => Loads<N>,
   ): Next<F, M & { [P in K]: LoadedAs<M[P], N> }, R>
-  with<K extends FilterableNames<M>, N extends RelatedOf<M[K]>>(
+  with<K extends FilterableNames<M> & string, N extends RelatedOf<M[K]>>(
     name: One<K>,
     refine: (query: Query<RelatedOf<M[K]>, RelatedRow<M[K]>>) => Loads<N>,
   ): Next<F, M & { [P in K]: LoadedAs<M[P], N> }, R>
@@ -422,12 +427,12 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   /** Orders by a column, or by an aggregate that the query already has. A missing aggregate comes last. */
-  orderBy(column: keyof R | keyof AggregatesOf<M>, direction: 'asc' | 'desc' = 'asc'): this {
+  orderBy(column: (keyof R | keyof AggregatesOf<M>) & string, direction: Direction = 'asc'): this {
     checkDirection(direction)
-    const aggregate = this.#aggregates.get(column as string)
+    const aggregate = this.#aggregates.get(column)
     this.#order.push(
       aggregate === undefined
-        ? { column: sql.id(storedName(this.#target, column as string)), direction }
+        ? { column: sql.id(storedName(this.#target, column)), direction }
         : { column: sql.id(aggregate.alias), direction, nullsLast: true },
     )
     if (column === 'id') this.#isOrderedById = true
@@ -435,9 +440,9 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   // The compiler explains the last overload, so an unknown column gets an error about the column.
-  latest(this: Query<any, { createdAt: unknown }>, column?: keyof R): this
-  latest(column: keyof R): this
-  latest(column: keyof R = 'createdAt' as keyof R): this {
+  latest(this: Query<any, { createdAt: unknown }>, column?: keyof R & string): this
+  latest(column: keyof R & string): this
+  latest(column: keyof R & string = 'createdAt' as keyof R & string): this {
     return this.orderBy(column, 'desc')
   }
 

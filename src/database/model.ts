@@ -1,5 +1,6 @@
 import { sql } from 'kysely'
 import { currentScope } from '../scope.ts'
+import type { SummedKind, UnorderedKind } from './aggregates.ts'
 import { columnList, FROM_DATABASE, isHidden, modelFrom, readRow, storedValues } from './columns.ts'
 import type { Column, Columns, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
@@ -9,9 +10,9 @@ import { loadedMorphs, MorphTo } from './morph-to.ts'
 import { loaderOf, Query } from './query.ts'
 import type { Loader, Loads } from './query.ts'
 import { derive } from './related-rows.ts'
-import type { Declaration, Expression } from './related-rows.ts'
+import type { Declaration, Expression, KeyKind } from './related-rows.ts'
 import { ManyToMany, Relation, Writable } from './relations.ts'
-import type { aggregates, CheckFixed, Exact, FixedIn, KeysLike, Known, loaded } from './relations.ts'
+import type { aggregates, CheckFixed, Exact, FixedIn, KeysWith, Known, loaded } from './relations.ts'
 
 // Exist only as types. The row of a class is not reachable from its instance without them.
 declare const row: unique symbol
@@ -31,12 +32,12 @@ type Create<C> = Flat<
 >
 type Visible<C> = Omit<Row<C>, NamesWith<C, { hidden: true }>>
 type Sums<C> = {
-  [K in Exclude<NamesWith<C, { hidden: false; kind: 'integer' | 'decimal' }>, 'id'>]: NonNullable<Row<C>[K]>
+  [K in Exclude<NamesWith<C, { hidden: false; kind: SummedKind }>, 'id'>]: NonNullable<Row<C>[K]>
 }
-type Extremes<C> = Omit<Visible<C>, NamesWith<C, { kind: 'boolean' | 'json' }>>
+type Extremes<C> = Omit<Visible<C>, NamesWith<C, { kind: UnorderedKind }>>
 /** The columns that can be a key of a relationship, with the way in which they store it. */
 type Keys<C> = {
-  [K in NamesWith<C, { kind: 'integer' | 'text' }>]: C[K] extends Column<any, infer G extends Flags> ? G['kind'] : never
+  [K in NamesWith<C, { kind: KeyKind }>]: C[K] extends Column<any, infer G extends Flags> ? G['kind'] : never
 }
 type NumberKeys<C> = NamesWith<C, { kind: 'integer' }>
 /** The text columns with a fixed list of values. */
@@ -72,7 +73,7 @@ export type ModelClass = abstract new (...args: any[]) => { readonly [row]: any 
 export type RowOf<Instance> = Instance extends { readonly [row]: infer R } ? R : never
 type KeysOf<Instance> = Instance extends { readonly [keys]: infer S } ? S : never
 /** The values that `create` of the model takes. */
-export type CreateOf<Instance> = Instance extends { readonly [creatable]: infer V } ? V : never
+export type CreateOf<Instance> = Instance extends { readonly [creatable]: infer V extends object } ? V : never
 
 /** A model class with what only the framework uses. */
 export interface ModelDefinition {
@@ -175,13 +176,13 @@ class Model<C extends Columns> {
     return this as unknown as N
   }
 
-  only<const K extends readonly (keyof Visible<C> & keyof Row<C>)[]>(
+  only<const K extends readonly (keyof Visible<C> & keyof Row<C> & string)[]>(
     ...names: K & Exact<K>
   ): { [P in K[number]]: Row<C>[P] } {
     const model = modelOf(this)
     const values = this as unknown as Row<C>
     const picked = (names as K).map((name) => {
-      if (isHidden(model, name as string)) throw new Error(`${model.name}.${String(name)} is a hidden column.`)
+      if (isHidden(model, name)) throw new Error(`${model.name}.${name} is a hidden column.`)
       return [name, values[name]]
     })
     return Object.fromEntries(picked)
@@ -207,7 +208,7 @@ class Model<C extends Columns> {
   belongsTo<Related extends ModelClass, K extends keyof Keys<C> & string>(
     related: Related,
     ownKey: K,
-    options?: { relatedKey: KeysLike<KeysOf<InstanceType<Related>>, Keys<C>[K]> },
+    options?: { relatedKey: KeysWith<KeysOf<InstanceType<Related>>, Keys<C>[K]> & string },
   ): Relation<
     null extends Row<C>[K & keyof C] ? InstanceType<Related> | null : InstanceType<Related>,
     InstanceType<Related>,
@@ -219,7 +220,7 @@ class Model<C extends Columns> {
       owner: modelOf(this),
       related: related as unknown as ModelDefinition,
       ownKey,
-      relatedKey: (options?.relatedKey as string | undefined) ?? 'id',
+      relatedKey: options?.relatedKey ?? 'id',
       fixed: {},
       steps: [],
       isList: false,
@@ -359,7 +360,7 @@ export function isModel(value: object): boolean {
 
 /** The options of a relationship whose related rows hold the key of their owner. */
 type OwnedOptions<C, Related, K extends keyof KeysOf<Related>> = {
-  ownKey?: KeysLike<Keys<C>, KeysOf<Related>[K]>
+  ownKey?: KeysWith<Keys<C>, KeysOf<Related>[K]> & string
   /** Every related row has these values, and `create` writes them. */
   where?: Partial<RowOf<Related>>
 }

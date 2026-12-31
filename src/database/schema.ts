@@ -9,13 +9,14 @@ const LONGEST_NAME = 63
 const CURRENT_TIMESTAMP: unique symbol = Symbol('current_timestamp')
 
 type IndexKind = 'index' | 'unique'
+type OnDelete = 'cascade' | 'set null' | 'restrict'
 
 interface Column {
   name: string
   type: string
   isNullable: boolean
   default?: string | number | boolean | typeof CURRENT_TIMESTAMP
-  references?: { table: string; onDelete?: 'cascade' | 'set null' | 'restrict' | undefined }
+  references?: { table: string; onDelete?: OnDelete | undefined }
 }
 
 interface Index {
@@ -43,7 +44,7 @@ export class TableColumn {
     return this
   }
 
-  references(table: string, options: { onDelete?: 'cascade' | 'set null' | 'restrict' } = {}): this {
+  references(table: string, options: { onDelete?: OnDelete } = {}): this {
     this.#column.references = { table, onDelete: options.onDelete }
     return this
   }
