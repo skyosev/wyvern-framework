@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { after } from 'node:test'
 import type { TestContext } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
 import pg from 'pg'
 import type { App } from '../src/app.ts'
 import type { CreateOf } from '../src/database/model.ts'
@@ -116,14 +117,53 @@ export async function runningSleeps(client: pg.Client): Promise<number> {
   return rows[0].count
 }
 
+/** Returns when `count` connections run a statement that matches, and wait for a lock. */
+export async function untilWaiting(client: pg.Client, statement: RegExp, count = 1): Promise<void> {
+  while (true) {
+    // Inside a transaction, Postgres otherwise shows the activity of the first look again.
+    await client.query('select pg_stat_clear_snapshot()')
+    const { rows } = await client.query(`
+      select query from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+    `)
+    if (rows.filter(({ query }) => statement.test(query)).length >= count) return
+    await wait(5)
+  }
+}
+
 /** The list grows with each statement that any connection of this process sends. */
 export function recordStatements(t: TestContext): string[] {
   const statements: string[] = []
+  watchStatements(t, (text) => statements.push(text))
+  return statements
+}
+
+/** Calls `onStatement` before each statement that any connection of this process sends, until it is restored. */
+export function watchStatements(t: TestContext, onStatement: (text: string, values?: unknown[]) => void) {
   const original = pg.Client.prototype.query as (...args: unknown[]) => unknown
-  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
-    const [statement] = args as [string | { text: string }]
-    statements.push(typeof statement === 'string' ? statement : statement.text)
+  const { mock } = t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+    const [statement, values] = args as [string | { text: string; values?: unknown[] }, unknown[]?]
+    if (typeof statement === 'string') onStatement(statement, values)
+    else onStatement(statement.text, statement.values)
     return original.apply(this, args)
   })
-  return statements
+  return mock
+}
+
+/** Keeps the answer to the first statement that contains `part` from its caller, until `release` is called. */
+export function holdAnswer(t: TestContext, part: string): { isAnswered: Promise<void>; release: () => void } {
+  const original = pg.Client.prototype.query as (...args: unknown[]) => unknown
+  const answered = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  let isHeld = false
+  t.mock.method(pg.Client.prototype, 'query', async function (this: pg.Client, ...args: unknown[]) {
+    const answer = await original.apply(this, args)
+    if (!isHeld && typeof args[0] === 'string' && args[0].includes(part)) {
+      isHeld = true
+      answered.resolve()
+      await released.promise
+    }
+    return answer
+  })
+  t.after(() => released.resolve())
+  return { isAnswered: answered.promise, release: released.resolve }
 }

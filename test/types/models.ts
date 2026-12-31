@@ -21,7 +21,7 @@ function recent<M, R extends { createdAt: Date }>(query: Query<M, R>) {
   return query.latest().limit(5)
 }
 
-function recentBy<M, R extends { createdAt: Date }>(query: Query<M, R>, column?: keyof R) {
+function recentBy<M, R extends { createdAt: Date }>(query: Query<M, R>, column?: keyof R & string) {
   return query.latest(column)
 }
 

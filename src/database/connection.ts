@@ -11,7 +11,7 @@ import { alreadyEnded, Transaction, unlessAborted } from './transaction.ts'
 import type { TransactionHandle } from './transaction.ts'
 
 type Row = Record<string, unknown>
-export type Statement = RawBuilder<Row>
+export type Statement = RawBuilder<unknown>
 export type ConnectionOptions = pg.ClientConfig & { database: string }
 
 const CONNECTION_TIMEOUT = 10_000
@@ -46,7 +46,7 @@ export class Database {
 
     const runOn = async (connection: Kysely<any>) => {
       const { rows } = await statement.execute(connection, { signal, inflightQueryAbortStrategy: this.#abortStrategy })
-      return rows
+      return rows as Row[]
     }
     if (transaction === undefined) return runOn(this.#kysely)
 

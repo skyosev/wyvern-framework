@@ -9,21 +9,29 @@ const LONGEST_NAME = 63
 const CURRENT_TIMESTAMP: unique symbol = Symbol('current_timestamp')
 
 type IndexKind = 'index' | 'unique'
+type OnDelete = 'cascade' | 'set null' | 'restrict'
 
 interface Column {
   name: string
   type: string
   isNullable: boolean
   default?: string | number | boolean | typeof CURRENT_TIMESTAMP
-  references?: { table: string; onDelete?: 'cascade' | 'set null' | 'restrict' | undefined }
-  indexes: IndexKind[]
+  references?: { table: string; onDelete?: OnDelete | undefined }
+}
+
+interface Index {
+  columns: readonly string[]
+  kind: IndexKind
+  name?: string | undefined
 }
 
 export class TableColumn {
   readonly #column: Column
+  readonly #indexes: Index[]
 
-  constructor(column: Column) {
+  constructor(column: Column, indexes: Index[]) {
     this.#column = column
+    this.#indexes = indexes
   }
 
   nullable(): this {
@@ -36,27 +44,29 @@ export class TableColumn {
     return this
   }
 
-  references(table: string, options: { onDelete?: 'cascade' | 'set null' | 'restrict' } = {}): this {
+  references(table: string, options: { onDelete?: OnDelete } = {}): this {
     this.#column.references = { table, onDelete: options.onDelete }
     return this
   }
 
   index(): this {
-    this.#column.indexes.push('index')
+    this.#indexes.push({ columns: [this.#column.name], kind: 'index' })
     return this
   }
 
   unique(): this {
-    this.#column.indexes.push('unique')
+    this.#indexes.push({ columns: [this.#column.name], kind: 'unique' })
     return this
   }
 }
 
 export class Table {
   readonly #columns: Column[]
+  readonly #indexes: Index[]
 
-  constructor(columns: Column[]) {
+  constructor(columns: Column[], indexes: Index[]) {
     this.#columns = columns
+    this.#indexes = indexes
   }
 
   id(): void {
@@ -101,22 +111,36 @@ export class Table {
     }
   }
 
+  unique(columns: readonly string[], options: { name?: string } = {}): void {
+    this.#addIndex(columns, 'unique', options.name)
+  }
+
+  index(columns: readonly string[], options: { name?: string } = {}): void {
+    this.#addIndex(columns, 'index', options.name)
+  }
+
+  #addIndex(columns: readonly string[], kind: IndexKind, name: string | undefined): void {
+    if (columns.length === 0) throw new Error('An index needs at least one column.')
+    this.#indexes.push({ columns, kind, name })
+  }
+
   #add(name: string, type: string, defaultValue?: Column['default']): TableColumn {
-    const column: Column = { name, type, isNullable: false, indexes: [] }
+    const column: Column = { name, type, isNullable: false }
     if (defaultValue !== undefined) column.default = defaultValue
     this.#columns.push(column)
-    return new TableColumn(column)
+    return new TableColumn(column, this.#indexes)
   }
 }
 
 export const schema = {
   async create(table: string, define: (table: Table) => void): Promise<void> {
     const columns: Column[] = []
-    define(new Table(columns))
+    const indexes: Index[] = []
+    define(new Table(columns, indexes))
     // All are built before the first one runs, so that a refused name leaves no table behind.
     const statements = [
       createTable(table, columns),
-      ...columns.flatMap((column) => column.indexes.map((kind) => createIndex(table, column.name, kind))),
+      ...indexes.map((index) => createIndex(table, index)),
     ]
     for (const statement of statements) await currentDatabase().run(statement)
   },
@@ -131,7 +155,7 @@ function identifier(kind: 'table' | 'column' | 'index', name: string): RawBuilde
 
 function createTable(table: string, columns: Column[]) {
   const name = identifier('table', table)
-  return sql<Record<string, unknown>>`create table ${name} (${sql.join(columns.map(definitionOf))})`
+  return sql`create table ${name} (${sql.join(columns.map(definitionOf))})`
 }
 
 function definitionOf({ name, type, isNullable, default: value, references }: Column): RawBuilder<unknown> {
@@ -148,8 +172,8 @@ function definitionOf({ name, type, isNullable, default: value, references }: Co
   return sql.join(parts, sql` `)
 }
 
-function createIndex(table: string, column: string, kind: IndexKind) {
-  const name = identifier('index', `${table}_${column}_${kind}`)
+function createIndex(table: string, { columns, kind, name = `${table}_${columns.join('_')}_${kind}` }: Index) {
   const create = sql.raw(kind === 'unique' ? 'create unique index' : 'create index')
-  return sql<Record<string, unknown>>`${create} ${name} on ${sql.id(table)} (${sql.id(column)})`
+  const names = sql.join(columns.map((column) => sql.id(column)))
+  return sql`${create} ${identifier('index', name)} on ${sql.id(table)} (${names})`
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { db, isUniqueViolation } from '../src/database/db.ts'
 import { schema } from '../src/database/schema.ts'
+import type { Table } from '../src/database/schema.ts'
 import { databaseApp, inCommand, ownDatabase } from './database.ts'
 import { errorOf } from './helpers.ts'
 
@@ -134,6 +135,58 @@ test('names an index as Laravel does', async () => {
   assert.ok(isUniqueViolation(error, 'posts_title_unique'), error.message)
 })
 
+test('creates an index on several columns', async () => {
+  await inCommand(app, async () => {
+    await schema.create('post_tag', (table) => {
+      table.bigint('post_id')
+      table.bigint('tag_id')
+      table.unique(['post_id', 'tag_id'])
+    })
+    await schema.create('images', (table) => {
+      table.string('owner_type')
+      table.bigint('owner_id')
+      table.index(['owner_type', 'owner_id'])
+    })
+  })
+
+  const unique = await indexesOf('post_tag')
+  assert.deepEqual(Object.keys(unique), ['post_tag_post_id_tag_id_unique'])
+  assert.match(unique.post_tag_post_id_tag_id_unique ?? '', /^CREATE UNIQUE INDEX .* \(post_id, tag_id\)$/)
+  const plain = await indexesOf('images')
+  assert.deepEqual(Object.keys(plain), ['images_owner_type_owner_id_index'])
+  assert.match(plain.images_owner_type_owner_id_index ?? '', /^CREATE INDEX .* \(owner_type, owner_id\)$/)
+})
+
+test('takes a name for an index', async () => {
+  await inCommand(app, () =>
+    schema.create('post_tag', (table) => {
+      table.bigint('post_id')
+      table.bigint('tag_id')
+      table.unique(['post_id', 'tag_id'], { name: 'one_tag' })
+      table.index(['tag_id', 'post_id'], { name: 'posts_of_tag' })
+    }),
+  )
+
+  const indexes = await indexesOf('post_tag')
+  assert.deepEqual(Object.keys(indexes).sort(), ['one_tag', 'posts_of_tag'])
+  assert.match(indexes.one_tag ?? '', /^CREATE UNIQUE INDEX .* \(post_id, tag_id\)$/)
+  assert.match(indexes.posts_of_tag ?? '', /^CREATE INDEX .* \(tag_id, post_id\)$/)
+})
+
+test('refuses an index without columns', async () => {
+  for (const kind of ['unique', 'index'] as const) {
+    const create = () =>
+      schema.create('things', (table) => {
+        table.id()
+        table[kind]([])
+      })
+
+    await assert.rejects(inCommand(app, create), { message: 'An index needs at least one column.' })
+
+    assert.deepEqual(await columnsOf('things'), [])
+  }
+})
+
 test('adds a foreign key', async () => {
   await inCommand(app, async () => {
     await schema.create('users', (table) => table.id())
@@ -157,6 +210,19 @@ test('refuses a name that Postgres would cut off', async () => {
   await assertRefusesName(`posts_${column}_index`, 'posts', (table) => {
     table.text(column).index()
   })
+})
+
+test('refuses the name of an index that Postgres would cut off', async () => {
+  const columns = ['a', 'b', 'c'].map((letter) => letter.repeat(20))
+  const createWith = (options?: { name: string }) => (table: Table) => {
+    for (const column of columns) table.bigint(column)
+    table.unique(columns, options)
+  }
+
+  await assertRefusesName(`links_${columns.join('_')}_unique`, 'links', createWith())
+  await inCommand(app, () => schema.create('links', createWith({ name: 'one_link' })))
+
+  assert.deepEqual(Object.keys(await indexesOf('links')), ['one_link'])
 })
 
 test('refuses a table name that Postgres would cut off', async () => {

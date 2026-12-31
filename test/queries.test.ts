@@ -4,7 +4,7 @@ import { db } from '../src/database/db.ts'
 import { HttpError } from '../src/index.ts'
 import type { Page } from '../src/index.ts'
 import { addPost, addUser, createTables, databaseApp, inCommand, ownDatabase, recordStatements } from './database.ts'
-import { errorOf, send } from './helpers.ts'
+import { errorOf, idsOf, send, sortedIdsOf } from './helpers.ts'
 import { Post } from './types/post.ts'
 import { User } from './types/user.ts'
 
@@ -25,9 +25,6 @@ async function addPosts(...titles: string[]): Promise<void> {
 function numbered(count: number): string[] {
   return Array.from({ length: count }, (_, index) => `Post number ${index + 1}`)
 }
-
-const idsOf = (posts: Post[]) => posts.map(({ id }) => id)
-const sortedIdsOf = (posts: Post[]) => idsOf(posts).sort((a, b) => a - b)
 
 /** Answers each request with the page that `paginate` gives. */
 async function pageOf(path: string, paginate: () => Promise<Page<Post>>): Promise<Page<{ id: number }>> {

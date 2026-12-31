@@ -27,6 +27,11 @@ export interface LogEntry {
   error?: unknown
 }
 
+export const idsOf = (models: readonly { id: number }[]) => models.map(({ id }) => id)
+export const sortedIdsOf = (models: readonly { id: number }[]) => idsOf(models).sort((a, b) => a - b)
+/** What the browser gets of a model. */
+export const sentBy = (model: object) => JSON.parse(JSON.stringify(model))
+
 const FOLDER_WITHOUT_ENV_AND_PUBLIC = import.meta.dirname
 
 export function makeApp(parts: AppParts = {}): { app: App; logs: LogEntry[] } {

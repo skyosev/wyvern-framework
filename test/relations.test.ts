@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test'
 import { schema } from '../src/database/schema.ts'
 import { id, integer, model } from '../src/index.ts'
 import { addPost, addUser, createTables, databaseApp, inCommand, ownDatabase, recordStatements } from './database.ts'
-import { errorOf } from './helpers.ts'
+import { errorOf, idsOf } from './helpers.ts'
 import { Comment } from './types/comment.ts'
 import { Post } from './types/post.ts'
 import { User } from './types/user.ts'
@@ -15,8 +15,6 @@ await inCommand(app, createTables)
 beforeEach(async () => {
   await client.query('truncate users, posts, comments restart identity')
 })
-
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
 
 test('loads a relationship with one more query', async (t) => {
   await inCommand(app, async () => {
@@ -133,12 +131,25 @@ test('names what was not loaded', async () => {
 })
 
 test('names a getter that is not a relationship', async () => {
+  class Reader extends model('users', { id: id() }) {
+    get broken() {
+      return (this as any).missing.posts
+    }
+  }
   await inCommand(app, async () => {
-    const reads = [() => User.query().with('initials' as any), () => User.query().whereHas('initials' as any)]
+    for (const read of [() => User.query().with('initials' as any), () => User.query().whereHas('initials' as any)]) {
+      assert.throws(read, {
+        message:
+          'The getter "initials" of User reads the column "name", ' +
+          'which has no value without a row, so it cannot be used as a relationship.',
+      })
+    }
+
+    const reads = [() => Reader.query().with('broken' as any), () => Reader.query().whereHas('broken' as any)]
 
     for (const read of reads) {
       assert.throws(read, (error: Error) => {
-        assert.equal(error.message, 'The getter "initials" of User failed without a row, so it cannot be used as a relationship.')
+        assert.equal(error.message, 'The getter "broken" of Reader failed without a row, so it cannot be used as a relationship.')
         assert.ok(error.cause instanceof TypeError)
         return true
       })

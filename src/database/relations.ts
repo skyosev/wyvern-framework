@@ -1,13 +1,108 @@
-import type { ModelClass, ModelDefinition } from './model.ts'
+import type { StoredModel } from './columns.ts'
+import { Links } from './join-writes.ts'
+import type { Changes } from './join-writes.ts'
+import { readOne } from './loading.ts'
+import type { extremes, ModelDefinition, RowOf, sums } from './model.ts'
+import { checkMorph, MorphTo, morphPartsOf, notLoaded } from './morph-to.ts'
+import type { Morph } from './morph-to.ts'
 import { Query } from './query.ts'
+import type { Conditions, Loader, Loads } from './query.ts'
+import { checkDeclaration, derive, refuseSetValues, targetOf } from './related-rows.ts'
+import type { Declaration, Order } from './related-rows.ts'
 
-declare const relatedRow: unique symbol
+// Exist only as types. They stand in exported interfaces and classes, so that a package can publish loaded models.
+export declare const relation: unique symbol
+export declare const morph: unique symbol
 export declare const loaded: unique symbol
+export declare const element: unique symbol
+export declare const chosen: unique symbol
+export declare const aggregates: unique symbol
 
-export type Loaded<X> =
-  X extends Relation<infer T, any> ? X & { readonly value: T; readonly [loaded]: T } : never
+type AnyRelation = Pick<Relation<any, any, any, any, any>, typeof relation>
+type AnyMorph = Pick<MorphTo<any, any, any>, typeof morph>
 
-export type RelationNames<M> = { [K in keyof M]: M[K] extends Relation<any, any> ? K : never }[keyof M]
+export type RelationNames<M> = KeysWith<M, AnyRelation>
+/** Relationships whose related model is one of several kinds. */
+export type MorphNames<M> = KeysWith<M, AnyMorph>
+export type AnyNames<M> = KeysWith<M, AnyRelation | AnyMorph>
+/** Relationships that always have a model. A condition would make their type wrong, so their callback only loads. */
+export type AlwaysNames<M> = KeysWith<M, { readonly [relation]: { always: true } }>
+export type FilterableNames<M> = KeysWith<M, { readonly [relation]: { always: false } }>
+
+export type RelatedOf<X> = X extends { readonly [relation]: { model: infer M } } ? M : never
+export type RelatedRow<X> = X extends { readonly [relation]: { row: infer R } } ? R : never
+
+export interface LoadedValue<V> {
+  readonly value: V
+  readonly [loaded]: V
+}
+
+/** `value` comes from the element, so that loading more below a loaded list gives one list of both. */
+export interface LoadedList<N> {
+  readonly [element]: N
+  readonly value: this[typeof element][]
+  readonly [loaded]: this[typeof element][]
+}
+
+/** `X` is the relationship, and `N` the related model with what was loaded into it. */
+export type LoadedAs<X, N> = X extends { readonly [relation]: { result: infer T } }
+  ? X & (T extends readonly any[] ? LoadedList<N> : LoadedValue<null extends T ? N | null : N>)
+  : never
+
+export type LoadedNames<M, N extends keyof M> = ([Extract<N, RelationNames<M>>] extends [never]
+  ? unknown
+  : { [P in Extract<N, RelationNames<M>>]: LoadedAs<M[P], RelatedOf<M[P]>> }) &
+  ([Extract<N, MorphNames<M>>] extends [never] ? unknown : LoadedMorphs<M, Extract<N, MorphNames<M>>>)
+
+export type InstanceOf<C> = C extends abstract new (...args: any[]) => infer I ? I : never
+
+/** One member for each kind, so that the type column tells which model it is. `N` has the callbacks of the kinds. */
+export type LoadedMorph<M, K extends keyof M, N = {}> = M[K] extends {
+  readonly [morph]: { typeKey: infer TK extends PropertyKey; kinds: infer Kinds; empty: infer Empty }
+}
+  ?
+      | {
+          [P in keyof Kinds]: { [Q in TK]: P } & { [Q in K]: M[K] & LoadedValue<KindModel<Kinds, P, N> | null> }
+        }[keyof Kinds]
+      | (Empty extends null ? { [Q in TK]: null } & { [Q in K]: M[K] & LoadedValue<null> } : never)
+  : never
+
+/** Joins one union for each name with `&`, because two type columns say nothing about each other. */
+type LoadedMorphs<M, K extends keyof M> = (
+  K extends unknown ? (_: { each: LoadedMorph<M, K> }) => void : never
+) extends (_: infer I) => void
+  ? I['each' & keyof I]
+  : never
+
+/** The model of the kind `P`, with what its callback loaded. */
+type KindModel<Kinds, P extends keyof Kinds, N> = P extends keyof N
+  ? N[P] extends (...args: any[]) => Loads<infer Loaded>
+    ? Loaded
+    : InstanceOf<Kinds[P]>
+  : InstanceOf<Kinds[P]>
+
+/** The callbacks that load more for each kind. */
+export type KindQueries<X> = X extends { readonly [morph]: { kinds: infer Kinds } }
+  ? {
+      [P in keyof Kinds]?: (
+        query: Loader<InstanceOf<Kinds[P]>, RowOf<InstanceOf<Kinds[P]>>>,
+      ) => Loads<InstanceOf<Kinds[P]>>
+    }
+  : never
+
+/** Refuses a name that `Valid` does not have. */
+export type Known<W, Valid> = { [K in keyof W]: K extends Valid ? W[K] : never }
+
+/** The properties that a query computed from related rows. */
+export interface Counted<A> {
+  readonly [aggregates]: A
+}
+export type Aggregate<N extends string, V> = { readonly [K in N]: V } & Counted<{ [K in N]: V }>
+export type AggregatesOf<M> = M extends { readonly [aggregates]: infer A } ? A : {}
+/** The columns of the model that have a sum, with its type. */
+export type SumsOf<M> = M extends { readonly [sums]: infer S } ? S : never
+/** The columns of the model that have a smallest and a largest value, with its type. */
+export type ExtremesOf<M> = M extends { readonly [extremes]: infer S } ? S : never
 
 type NoDuplicateUnion<T, U = T> = [T] extends [never]
   ? false
@@ -25,99 +120,297 @@ export type Exact<K extends readonly unknown[]> = number extends K['length']
     ? never
     : { [I in keyof K]: IsUnion<K[I]> extends true ? never : K[I] }
 
-type StoredModel = Record<string, unknown>
-
-export interface Link {
-  readonly kind: 'belongsTo' | 'hasOne' | 'hasMany'
-  readonly related: ModelClass
-  readonly ownKey: string
-  readonly relatedKey: string
+/** No value has this type. The compiler shows its name for a name that is wrong, or that it does not know exactly. */
+export interface OneExactNameOf<Valid> {
+  readonly [chosen]: Valid
 }
 
-export class Relation<T, R> {
-  declare readonly [relatedRow]: R
+export type One<K> = IsUnion<K> extends true ? OneExactNameOf<K> : K
+
+export type Names<K extends readonly unknown[], Valid> = number extends K['length']
+  ? OneExactNameOf<Valid>[]
+  : true extends IsUnion<K> | IsUnion<K['length']>
+    ? OneExactNameOf<Valid>[]
+    : {
+        [I in keyof K]: K[I] extends Valid
+          ? IsUnion<K[I]> extends true
+            ? OneExactNameOf<Valid>
+            : K[I]
+          : OneExactNameOf<Valid>
+      }
+
+export type KeysWith<T, V> = { [K in keyof T]: T[K] extends V ? K : never }[keyof T]
+
+/** Refuses a name that `R` does not have, one that the relationship sets itself, and a value that can be missing. */
+type Fixed<W, R, Set> = {
+  [K in keyof W]-?: K extends Exclude<keyof R, Set> ? (undefined extends W[K] ? never : W[K]) : never
+}
+
+/** The fixed values in the options of a declaration. */
+export type FixedIn<O> = [O] extends [{ readonly where: infer W extends object }] ? W : {}
+
+/** Refuses fixed values that can be missing as a whole, or that can have two shapes. */
+export type CheckFixed<O, R, Set> = [O] extends [{ readonly where: infer W extends object }]
+  ? { where: IsUnion<W> extends true ? never : Fixed<W, R, Set> }
+  : 'where' extends (O extends unknown ? keyof O : never)
+    ? { where: never }
+    : unknown
+
+/** A condition can leave no row, so a single model can then be missing. */
+type Filtered<T> = T extends readonly any[] ? T : T | null
+
+/** A relationship without join rows, which have no place in the result of `through`. */
+type PlainRelation = Pick<Relation<any, any, any, false, any>, typeof relation>
+type Through<T, Next> = Next extends { readonly [relation]: { result: infer T2; model: infer M2; row: infer R2 } }
+  ? Relation<T extends readonly any[] ? M2[] : T2 extends readonly any[] ? M2[] : M2 | null, M2, R2>
+  : never
+
+/** Not a method, because applications have relationships too. */
+export let partsOf: (relation: Relation<any, any, any, any, any>) => {
+  owner: StoredModel
+  declaration: Declaration
+}
+
+/**
+ * `T` is what `get` gives, `M` one related model, and `R` the columns that conditions can name. `J` tells whether the
+ * models have join rows, and `A` whether there is always a model.
+ */
+export class Relation<T, M, R, J extends boolean = false, A extends boolean = false> {
+  declare readonly [relation]: { result: T; model: M; row: R; joined: J; always: A }
   readonly #owner: StoredModel
-  readonly #link: Link
+  readonly #declaration: Declaration
 
   static {
+    partsOf = (relation) => ({ owner: relation.#owner, declaration: relation.#declaration })
     // Not a member of the class, because only the type of a loaded relationship has it.
     Object.defineProperty(this.prototype, 'value', {
-      get(this: Relation<unknown, unknown>) {
-        throw this.#notLoaded()
+      get(this: Relation<unknown, unknown, unknown>) {
+        const declaration = this.#declaration
+        throw notLoaded(declaration.owner, targetOf(declaration).model.name + foreignKeyOf(declaration))
       },
     })
   }
 
-  constructor(owner: object, link: Link) {
+  constructor(owner: object, declaration: Declaration) {
     this.#owner = owner as StoredModel
-    this.#link = link
+    this.#declaration = declaration
   }
 
   /** Always runs a query, also when the relationship is loaded. */
   async get(): Promise<T> {
-    return this.#pick(await this.#rowsFor([this.#owner]))
+    return (await readOne(this.#owner, this.#declaration)) as T
   }
 
-  /** Reads the getter without a row, so a getter that is not a relationship can fail on the missing columns. */
-  static linkOf(model: ModelDefinition, name: string): Link {
-    let relation: unknown
-    try {
-      relation = Object.create(model.prototype)[name]
-    } catch (error) {
+  /** A query that finds only the related rows of this model. */
+  query(): Query<M, R> {
+    return new Query<M, R>(this.#declaration, this.#owner)
+  }
+
+  /** Only the related rows that match the conditions. */
+  filtered(refine: (query: Conditions<M, R>) => unknown): Relation<Filtered<T>, M, R, J> {
+    return new Relation(this.#owner, derive(this.#declaration, { kind: 'filtered', refine }))
+  }
+
+  /** The first of the related rows, in the order that `order` gives. */
+  one(order: (query: Order<R>) => unknown): Relation<M | null, M, R, J> {
+    return new Relation(this.#owner, derive(this.#declaration, { kind: 'one', order }))
+  }
+
+  /** The related rows of the related rows. */
+  through<X extends PlainRelation>(this: PlainRelation, next: (model: M) => X): Through<T, X> {
+    const { owner, declaration } = partsOf(this as Relation<any, any, any>)
+    const { declaration: step } = partsThrough(targetOf(declaration).model, next)
+    if (step === undefined) {
+      throw new WrongRelationship('through cannot take a relationship with several kinds of models.')
+    }
+    if (declaration.join !== undefined || step.join !== undefined) {
+      throw new WrongRelationship('through cannot take a relationship with join rows.')
+    }
+    return new Relation(owner, derive(declaration, { kind: 'through', next: step })) as Through<T, X>
+  }
+}
+
+/** `V` is the type of the values that a new related row still needs. */
+export class Writable<T, M, R, V extends object> extends Relation<T, M, R> {
+  /** Creates a related row with the key of this model and the fixed values. */
+  async create(values: V): Promise<M> {
+    const { owner, declaration } = partsOf(this)
+    checkDeclaration(declaration)
+    const { related, ownKey, relatedKey, fixed } = declaration
+    refuseSetValues(declaration, 'create', values)
+
+    const key = owner[ownKey]
+    if (key === null) {
       throw new Error(
-        `The getter "${name}" of ${model.name} failed without a row, so it cannot be used as a relationship.`,
-        { cause: error },
+        `${declaration.owner.name} ${owner.id} has no ${ownKey}, ` +
+          `so nothing can be created through its relationship to ${related.name}.`,
       )
     }
-    if (!(relation instanceof Relation)) throw new Error(`${model.name} has no relationship "${name}".`)
-    return relation.#link
+    return (await related.create({ ...values, ...fixed, [relatedKey]: key })) as M
+  }
+}
+
+/**
+ * `M` is a related model with its join row, and `P` one without it. `V` is what a new related model needs, `I` what
+ * names one link, `J` the values of a join row, and `New` the argument of `create` for the join row.
+ */
+export class ManyToMany<
+  M,
+  P,
+  R,
+  V extends object,
+  I,
+  J,
+  New extends [join?: object | undefined],
+> extends Relation<M[], M, R, true> {
+  /** Creates a related model and its link. */
+  async create(values: V, ...[join]: New): Promise<M> {
+    return (await new Links(partsOf(this)).create(values, join)) as M
   }
 
-  /** Runs one query for all models. The loaded relationship then hides the getter. */
-  static async load(models: StoredModel[], name: string): Promise<void> {
-    const relations = models.map((model) => model[name] as Relation<unknown, unknown>)
-    const [first] = relations
-    if (first === undefined) return
-
-    const rows = await first.#rowsFor(models)
-    for (const relation of relations) {
-      Object.defineProperty(relation, 'value', { value: relation.#pick(rows), enumerable: true })
-      Object.defineProperty(relation.#owner, name, { value: relation, enumerable: true })
-    }
+  /** Adds links. Fails when one of them exists. */
+  async attach(items: I | readonly I[]): Promise<void> {
+    await new Links(partsOf(this)).attach(items)
   }
 
-  async #rowsFor(owners: StoredModel[]): Promise<Map<unknown, StoredModel[]>> {
-    const { related, ownKey, relatedKey } = this.#link
-    const keys = new Set(owners.map((owner) => owner[ownKey]))
-    keys.delete(null)
-    if (keys.size === 0) return new Map()
-
-    // ponytail: a hasOne reads every matching row to keep the first one. Use `distinct on` when there are many.
-    const query = new Query<StoredModel, StoredModel>(related).where(relatedKey, 'in', [...keys] as {}[])
-    return Map.groupBy(await query.orderBy('id').get(), (row) => row[relatedKey])
+  /** Adds the missing links, and writes the given columns to the others. */
+  async attachMissing(items: I | readonly I[]): Promise<Changes> {
+    return new Links(partsOf(this)).attachMissing(items)
   }
 
-  /** Uses the key that the owner has now, because an update can have changed it. */
-  #pick(rowsByKey: Map<unknown, StoredModel[]>): T {
-    const { kind, related, ownKey } = this.#link
-    const key = this.#owner[ownKey]
-    const rows = rowsByKey.get(key) ?? []
-    if (kind === 'hasMany') return rows as T
-
-    const [row = null] = rows
-    if (kind === 'belongsTo' && key !== null && row === null) {
-      const { constructor, id } = this.#owner
-      throw new Error(`${constructor.name} ${id} has the ${ownKey} ${key}, but no ${related.name} has this id.`)
-    }
-    return row as T
+  /** Removes links, and gives their number. The related models stay. */
+  async detach(items: number | P | readonly (number | P)[]): Promise<number> {
+    return new Links(partsOf(this)).detach(items)
   }
 
-  #notLoaded(): Error {
-    const { kind, related, ownKey, relatedKey } = this.#link
-    const foreignKey = kind === 'belongsTo' ? ownKey : relatedKey
-    return new Error(
-      `This ${this.#owner.constructor.name} was read without its relationship to ${related.name} (${foreignKey}). ` +
-        'Add it to with(...), or read it with .get().',
+  /** Like `attachMissing`, and removes all other links. */
+  async sync(items: readonly I[]): Promise<Changes> {
+    return new Links(partsOf(this)).sync(items)
+  }
+
+  /** Removes the links that exist, and adds the others. */
+  async toggle(items: readonly I[]): Promise<Changes> {
+    return new Links(partsOf(this)).toggle(items)
+  }
+
+  /** Changes one join row. Gives `false` when there is no such link. */
+  async updateJoin(item: number | P, values: Partial<J>): Promise<boolean> {
+    return new Links(partsOf(this)).updateJoin(item, values)
+  }
+}
+
+/** A relationship leads to one model, or to one of several kinds. */
+type Parts = { declaration: Declaration; morph?: undefined } | { declaration?: undefined; morph: Morph }
+
+/** `refine` is what the caller got to narrow the relationship or to load more: a callback, or one for each kind. */
+export function declarationOf(model: ModelDefinition, name: string, refine?: unknown): Parts {
+  const missing = `${model.name} has no relationship "${name}".`
+  // From the prototype, because the name of a column is not the name of a getter.
+  const readGetter = (blank: StoredModel) => Reflect.get(model.prototype, name, blank)
+  const parts = partsFrom(model, readGetter, `The getter "${name}"`, missing)
+  if (parts.morph === undefined) {
+    checkCallback(model, name, refine)
+    return parts
+  }
+
+  checkMorph(parts.morph)
+  if (refine !== undefined) checkCallbacks(parts.morph, name, refine)
+  return parts
+}
+
+function checkCallback(model: ModelDefinition, name: string, refine: unknown): void {
+  if (refine === undefined || typeof refine === 'function') return
+  throw new TypeError(`${model.name}.${name} has one kind of model, so it takes one callback.`)
+}
+
+/** An object with a callback for some of the kinds. */
+function checkCallbacks({ owner, kinds }: Morph, name: string, refine: unknown): void {
+  const isObject = typeof refine === 'object' && refine !== null
+  if (!isObject || !Object.values(refine).every((each) => each === undefined || typeof each === 'function')) {
+    throw new TypeError(
+      `${owner.name}.${name} has several kinds of models, so it takes an object with a callback for each kind.`,
     )
   }
+
+  const chosen = Object.keys(refine)
+  if (chosen.length === 0) throw new Error(`${name} needs at least one kind.`)
+
+  const unknown = chosen.find((kind) => !Object.hasOwn(kinds, kind))
+  if (unknown !== undefined) throw new Error(`${owner.name}.${name} has no kind "${unknown}".`)
+}
+
+/** For a `method` whose result makes sense only for one related model. */
+export function singleDeclarationOf(
+  model: ModelDefinition,
+  name: string,
+  method: string,
+  refine?: unknown,
+): Declaration {
+  const { declaration } = declarationOf(model, name)
+  if (declaration === undefined) {
+    throw new Error(`${model.name}.${name} has several kinds of models, so ${method} cannot take it.`)
+  }
+  checkCallback(model, name, refine)
+  return declaration
+}
+
+function partsThrough(model: ModelDefinition, next: (model: any) => unknown): Parts {
+  const missing = `The callback of through gives no relationship of ${model.name}.`
+  return partsFrom(model, next, 'The callback of through', missing)
+}
+
+/** Tells an error of the framework from one that the code of a getter throws. */
+class WrongRelationship extends Error {}
+
+/**
+ * A model without a row. A getter that reads a column would give one relationship for the rows of all models, so it
+ * fails, also when a callback of the getter reads the column later.
+ */
+function blankOf(model: ModelDefinition, reader: string): StoredModel {
+  return new Proxy<StoredModel>(Object.create(model.prototype), {
+    get(target, name, blank) {
+      if (!Object.hasOwn(model.columns, name)) return Reflect.get(target, name, blank)
+      throw new WrongRelationship(
+        `${reader} of ${model.name} reads the column "${String(name)}", which has no value without a row, ` +
+          'so it cannot be used as a relationship.',
+      )
+    },
+  })
+}
+
+/** Reads the relationship without a row, because one query reads the related rows of many models. */
+function partsFrom(
+  model: ModelDefinition,
+  read: (blank: StoredModel) => unknown,
+  reader: string,
+  missing: string,
+): Parts {
+  const blank = blankOf(model, reader)
+  let found: unknown
+  try {
+    found = read(blank)
+  } catch (error) {
+    // The error already names what is wrong: a column, or a `through` in the getter.
+    if (error instanceof WrongRelationship) throw error
+    throw new WrongRelationship(
+      `${reader} of ${model.name} failed without a row, so it cannot be used as a relationship.`,
+      { cause: error },
+    )
+  }
+  if (!(found instanceof Relation || found instanceof MorphTo)) throw new WrongRelationship(missing)
+
+  const { owner, ...parts } = found instanceof MorphTo ? morphPartsOf(found) : partsOf(found)
+  // The keys of a relationship of another model belong to other rows.
+  if (owner !== blank) {
+    throw new WrongRelationship(`${reader} of ${model.name} must start from the model that it gets.`)
+  }
+  return parts
+}
+
+/** Tells two relationships to one model apart. */
+function foreignKeyOf({ ownKey, relatedKey, join, steps }: Declaration): string {
+  // The key leads to a table between, and not to the model that the message names.
+  if (steps.some(({ kind }) => kind === 'through')) return ''
+  if (join !== undefined) return ` (${join.table.name}.${relatedKey})`
+  return ` (${ownKey === 'id' ? relatedKey : ownKey})`
 }

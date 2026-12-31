@@ -194,6 +194,39 @@ describe('the starter', { concurrency: Math.max(2, Math.floor(availableParalleli
       [],
     )
 
+    // A second package reads these declarations, and gets the types of the loaded models from them.
+    const caller = dirname(copy)
+    writeFileSync(join(caller, 'package.json'), '{ "type": "module" }\n')
+    symlinkSync(join(copy, 'node_modules'), join(caller, 'node_modules'))
+    writeFileSync(
+      join(caller, 'caller.ts'),
+      `import { people, postPage, talk } from './declarations/app/types/published.js'
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+function holds<_T extends true>(): void {}
+
+const post = (await postPage())[0]!
+const { name } = post.comments.value[0]!.user.value
+holds<Equal<typeof name, string>>()
+holds<Equal<typeof post.commentsCount, number>>()
+const role = (await people()).roles.value[0]!
+holds<Equal<typeof role.join.level, 'owner' | 'member'>>()
+const comment = (await talk())[0]!
+if (comment.commentableType === 'post') {
+  const author = comment.commentable.value?.user.value.name
+  holds<Equal<typeof author, string | undefined>>()
+}
+`,
+    )
+    const compilerArguments = [
+      '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck',
+      '--target', 'esnext',
+      '--module', 'nodenext',
+      '--types', 'node',
+      'caller.ts',
+    ]
+    await mustRun(caller, join(copy, 'node_modules/.bin/tsc'), compilerArguments)
+
     // An application may check the declarations of its packages too. Other packages can have errors of their own there.
     const libraryCheck = ['exec', '--', 'tsc', '-p', 'tsconfig.server.json', '--skipLibCheck', 'false']
     const { status, output: libraryErrors } = await runIn(copy, 'npm', libraryCheck)
