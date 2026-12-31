@@ -7,8 +7,8 @@ import type { Columns } from '../src/database/columns.ts'
 import type { CreateOf } from '../src/database/model.ts'
 import { addComment, addPost, addUser, createBlogTables } from './blog.ts'
 import { databaseApp, holdAnswer, inCommand, ownDatabase, recordStatements, untilWaiting } from './database.ts'
-import { errorOf } from './helpers.ts'
-import { Comment, Image, Post, Tag, taggables, User, Video } from './types/blog.ts'
+import { errorOf, idsOf, sentBy } from './helpers.ts'
+import { Comment, Image, Post, Tag, taggables, Video } from './types/blog.ts'
 
 const LIMIT = { timeout: 10_000 }
 const CHANGED_WHILE_LOADING = { message: 'Comment.commentable cannot be loaded while commentableType changes.' }
@@ -39,8 +39,6 @@ beforeEach(async () => {
   await client.query('truncate users, posts, videos, comments, images, tags, taggables, odds restart identity')
 })
 
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
-const sentBy = (model: object) => JSON.parse(JSON.stringify(model))
 const addVideo = () => Video.create({ name: 'Video', userId: 1 })
 const addImage = (values: Partial<CreateOf<Image>>) => Image.create({ url: 'a.png', ...values })
 const onVideo = { commentableType: 'video' } as const

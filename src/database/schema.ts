@@ -16,7 +16,6 @@ interface Column {
   isNullable: boolean
   default?: string | number | boolean | typeof CURRENT_TIMESTAMP
   references?: { table: string; onDelete?: 'cascade' | 'set null' | 'restrict' | undefined }
-  indexes: IndexKind[]
 }
 
 interface Index {
@@ -27,9 +26,11 @@ interface Index {
 
 export class TableColumn {
   readonly #column: Column
+  readonly #indexes: Index[]
 
-  constructor(column: Column) {
+  constructor(column: Column, indexes: Index[]) {
     this.#column = column
+    this.#indexes = indexes
   }
 
   nullable(): this {
@@ -48,12 +49,12 @@ export class TableColumn {
   }
 
   index(): this {
-    this.#column.indexes.push('index')
+    this.#indexes.push({ columns: [this.#column.name], kind: 'index' })
     return this
   }
 
   unique(): this {
-    this.#column.indexes.push('unique')
+    this.#indexes.push({ columns: [this.#column.name], kind: 'unique' })
     return this
   }
 }
@@ -123,10 +124,10 @@ export class Table {
   }
 
   #add(name: string, type: string, defaultValue?: Column['default']): TableColumn {
-    const column: Column = { name, type, isNullable: false, indexes: [] }
+    const column: Column = { name, type, isNullable: false }
     if (defaultValue !== undefined) column.default = defaultValue
     this.#columns.push(column)
-    return new TableColumn(column)
+    return new TableColumn(column, this.#indexes)
   }
 }
 
@@ -138,7 +139,6 @@ export const schema = {
     // All are built before the first one runs, so that a refused name leaves no table behind.
     const statements = [
       createTable(table, columns),
-      ...columns.flatMap(({ name, indexes }) => indexes.map((kind) => createIndex(table, { columns: [name], kind }))),
       ...indexes.map((index) => createIndex(table, index)),
     ]
     for (const statement of statements) await currentDatabase().run(statement)
@@ -154,7 +154,7 @@ function identifier(kind: 'table' | 'column' | 'index', name: string): RawBuilde
 
 function createTable(table: string, columns: Column[]) {
   const name = identifier('table', table)
-  return sql<Record<string, unknown>>`create table ${name} (${sql.join(columns.map(definitionOf))})`
+  return sql`create table ${name} (${sql.join(columns.map(definitionOf))})`
 }
 
 function definitionOf({ name, type, isNullable, default: value, references }: Column): RawBuilder<unknown> {
@@ -174,5 +174,5 @@ function definitionOf({ name, type, isNullable, default: value, references }: Co
 function createIndex(table: string, { columns, kind, name = `${table}_${columns.join('_')}_${kind}` }: Index) {
   const create = sql.raw(kind === 'unique' ? 'create unique index' : 'create index')
   const names = sql.join(columns.map((column) => sql.id(column)))
-  return sql<Record<string, unknown>>`${create} ${identifier('index', name)} on ${sql.id(table)} (${names})`
+  return sql`${create} ${identifier('index', name)} on ${sql.id(table)} (${names})`
 }

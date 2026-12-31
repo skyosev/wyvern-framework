@@ -1,16 +1,15 @@
 import { sql } from 'kysely'
 import { currentScope } from '../scope.ts'
-import { columnList, columnName, FROM_DATABASE, isHidden, modelFrom, readRow, writeValue } from './columns.ts'
-import type { Column, Columns, Described, Flags } from './columns.ts'
+import { columnList, FROM_DATABASE, isHidden, modelFrom, readRow, storedValues } from './columns.ts'
+import type { Column, Columns, Flags } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
-import type { Statement } from './connection.ts'
 import type { JoinRow, JoinTable, SentJoin } from './join-tables.ts'
 import { changesColumn, loadInto, sentWith, whileChanging } from './loading.ts'
 import { loadedMorphs, MorphTo } from './morph-to.ts'
 import { Query } from './query.ts'
 import type { Loader, Loads } from './query.ts'
 import { derive } from './related-rows.ts'
-import type { Declaration } from './related-rows.ts'
+import type { Declaration, Expression } from './related-rows.ts'
 import { ManyToMany, Relation, Writable } from './relations.ts'
 import type { aggregates, CheckFixed, Exact, FixedIn, KeysLike, Known, loaded } from './relations.ts'
 
@@ -32,39 +31,18 @@ type Create<C> = Flat<
 >
 type Visible<C> = Omit<Row<C>, NamesWith<C, { hidden: true }>>
 type Sums<C> = {
-  [K in keyof C as C[K] extends Column<any, infer G extends Flags>
-    ? G['hidden'] extends true
-      ? never
-      : [G['sum']] extends [never]
-        ? never
-        : K
-    : never]: C[K] extends Column<any, infer G extends Flags> ? G['sum'] : never
+  [K in Exclude<NamesWith<C, { hidden: false; kind: 'integer' | 'decimal' }>, 'id'>]: NonNullable<Row<C>[K]>
 }
-type Extremes<C> = {
-  [K in keyof C as C[K] extends Column<any, infer G extends Flags>
-    ? G['hidden'] extends true
-      ? never
-      : G['extreme'] extends true
-        ? K
-        : never
-    : never]: C[K] extends Column<infer T, any> ? T : never
-}
+type Extremes<C> = Omit<Visible<C>, NamesWith<C, { kind: 'boolean' | 'json' }>>
 /** The columns that can be a key of a relationship, with the way in which they store it. */
 type Keys<C> = {
-  [K in keyof C as C[K] extends Column<any, infer G extends Flags> ? (G['key'] extends 'none' ? never : K) : never]:
-    C[K] extends Column<any, infer G extends Flags> ? G['key'] : never
+  [K in NamesWith<C, { kind: 'integer' | 'text' }>]: C[K] extends Column<any, infer G extends Flags> ? G['kind'] : never
 }
-type NumberKeys<C> = KeysLike<Keys<C>, 'number'>
+type NumberKeys<C> = NamesWith<C, { kind: 'integer' }>
 /** The text columns with a fixed list of values. */
 type KindColumns<C> = {
-  [K in keyof C]: C[K] extends Column<infer T, infer G extends Flags>
-    ? G['key'] extends 'text'
-      ? string extends T
-        ? never
-        : K
-      : never
-    : never
-}[keyof C]
+  [K in NamesWith<C, { kind: 'text' }>]: string extends Row<C>[K] ? never : K
+}[NamesWith<C, { kind: 'text' }>]
 /** The values without the ones that a relationship sets. */
 type Missing<V, K> = Flat<Omit<V, K & PropertyKey>>
 
@@ -176,7 +154,7 @@ class Model<C extends Columns> {
   /** Does nothing when the row is already gone. */
   async delete(): Promise<void> {
     const { id } = this as unknown as { id: number }
-    await run(sql`delete from ${sql.id(modelOf(this).table)} where id = ${parameter(id)}`)
+    await currentDatabase().run(sql`delete from ${sql.id(modelOf(this).table)} where id = ${parameter(id)}`)
   }
 
   /** Throws for a relationship that is already loaded. When it fails, the model has nothing new. */
@@ -357,17 +335,7 @@ class Model<C extends Columns> {
     relatedKey: string,
     { where = {} }: { where?: object } = {},
   ): ManyToMany<any, any, any, any, any, any, any> {
-    return new ManyToMany(this, {
-      owner: modelOf(this),
-      related: related as unknown as ModelDefinition,
-      ownKey: 'id',
-      relatedKey: ownKey,
-      fixed: where as Record<string, unknown>,
-      join: { table, relatedKey },
-      steps: [],
-      isList: true,
-      isRequired: false,
-    })
+    return new ManyToMany(this, { ...ownedRows(this, related, ownKey, { where }), join: { table, relatedKey } })
   }
 
   /** `typeKey` is the column with the name of the kind, and `key` the one with the `id` of the related model. */
@@ -474,7 +442,7 @@ export function model<const C extends Columns & { id: Column<number, any> }>(
       const stored = storedValues(definition, values, ['createdAt', 'updatedAt'])
       const names = sql.join([...stored.keys()].map((name) => sql.id(name)))
       const parameters = sql.join([...stored.values()].map(parameter))
-      const [created] = await run(sql`
+      const [created] = await currentDatabase().run(sql`
         insert into ${sql.id(table)} ${stored.size === 0 ? sql`default values` : sql`(${names}) values (${parameters})`}
         returning ${columnList(definition)}
       `)
@@ -499,13 +467,11 @@ function modelOf(instance: object): ModelDefinition {
 
 /** Gives the whole row as it is after the update. */
 async function updateRow(model: ModelDefinition, id: unknown, values: object): Promise<Record<string, unknown>> {
-  const changes = [...storedValues(model, values, ['updatedAt'])]
-  const assignments = changes.map(([name, value]) => sql`${sql.id(name)} = ${parameter(value)}`)
+  const changes = storedValues(model, values, ['updatedAt'])
   // Without a change, the statement still finds out whether the row exists.
-  if (assignments.length === 0) assignments.push(sql`id = id`)
-
-  const [updated] = await run(sql`
-    update ${sql.id(model.table)} set ${sql.join(assignments)}
+  const assignments = changes.size === 0 ? sql`id = id` : assignmentsOf(changes)
+  const [updated] = await currentDatabase().run(sql`
+    update ${sql.id(model.table)} set ${assignments}
     where id = ${parameter(id)} returning ${columnList(model)}
   `)
   if (updated === undefined) throw new Error(`${model.name} ${id} cannot be updated, because its row is gone.`)
@@ -526,16 +492,7 @@ async function loadModels(
   await loadInto(models, query, method === 'load' ? 'all' : 'missing')
 }
 
-/** The names and values for the database. `undefined` counts as left out, and a timestamp then gets the time. */
-export function storedValues(model: Described, values: object, timestamps: string[]): Map<string, unknown> {
-  const now = new Date()
-  const filled = timestamps.filter((name) => Object.hasOwn(model.columns, name)).map((name) => [name, now] as const)
-  const given = Object.entries(values).filter(([, value]) => value !== undefined)
-  return new Map(
-    [...filled, ...given].map(([name, value]) => [columnName(model, name), writeValue(model, name, value)]),
-  )
-}
-
-function run(statement: Statement) {
-  return currentDatabase().run(statement)
+/** What stands after `set` in an `update`. */
+export function assignmentsOf(stored: ReadonlyMap<string, unknown>): Expression {
+  return sql.join([...stored].map(([name, value]) => sql`${sql.id(name)} = ${parameter(value)}`))
 }

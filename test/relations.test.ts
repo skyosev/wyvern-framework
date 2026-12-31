@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test'
 import { schema } from '../src/database/schema.ts'
 import { id, integer, model } from '../src/index.ts'
 import { addPost, addUser, createTables, databaseApp, inCommand, ownDatabase, recordStatements } from './database.ts'
-import { errorOf } from './helpers.ts'
+import { errorOf, idsOf } from './helpers.ts'
 import { Comment } from './types/comment.ts'
 import { Post } from './types/post.ts'
 import { User } from './types/user.ts'
@@ -15,8 +15,6 @@ await inCommand(app, createTables)
 beforeEach(async () => {
   await client.query('truncate users, posts, comments restart identity')
 })
-
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
 
 test('loads a relationship with one more query', async (t) => {
   await inCommand(app, async () => {

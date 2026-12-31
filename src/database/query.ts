@@ -6,20 +6,20 @@ import { columnAggregateOf, countOf, existenceOf } from './aggregates.ts'
 import type { AggregateFunction, RelatedAggregate } from './aggregates.ts'
 import { columnList, columnOf, isTaken, modelFrom, readInteger, writeValue } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
-import type { Statement } from './connection.ts'
-import { loadInto, setAggregate, setJoin } from './loading.ts'
+import { joinSetter, loadInto, setAggregate } from './loading.ts'
 import type { Load } from './loading.ts'
 import type { ModelClass, ModelDefinition, RowOf } from './model.ts'
-import { checkChoice, checkMorph, parentExists } from './morph-to.ts'
+import { parentExists } from './morph-to.ts'
 import {
-  aliasOf,
   checkDirection,
-  conditionsOf,
+  columnAt,
   firstOf,
+  fromRows,
   isFlat,
   joinColumnName,
   keyColumn,
   matching,
+  orderedBy,
   relatedExists,
   relatedValue,
   rowsOf,
@@ -29,7 +29,7 @@ import {
   targetOf,
   whereAll,
 } from './related-rows.ts'
-import type { Declaration, Expression, Rows, Target } from './related-rows.ts'
+import type { Declaration, Expression, Rows, Sorting, Target } from './related-rows.ts'
 import { declarationOf, singleDeclarationOf } from './relations.ts'
 import type {
   Aggregate,
@@ -73,7 +73,6 @@ export let expressionOf: (conditions: Conditions<any, any>) => Expression | unde
 export class Conditions<M, R> {
   readonly #target: Target
   readonly #level: number
-  readonly #alias: string
   readonly #conditions: { joinedWith: 'and' | 'or'; expression: Expression }[] = []
 
   static {
@@ -88,7 +87,6 @@ export class Conditions<M, R> {
   constructor(target: Target, level = 0) {
     this.#target = target
     this.#level = level
-    this.#alias = aliasOf(level)
   }
 
   where<K extends keyof R>(column: K, value: R[K]): this
@@ -124,21 +122,14 @@ export class Conditions<M, R> {
   whereHas<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
   whereHas<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
   whereHas(name: PropertyKey, condition?: any): this {
-    const { declaration, morph } = declarationOf(this.#target.model, name as string, condition)
-    if (morph !== undefined) return this.#add('and', parentExists(morph, name as string, this.#level, condition))
-    return this.#add('and', relatedExists(declaration, this.#level, condition))
+    return this.#add('and', this.#hasRelated(name as string, condition))
   }
 
   /** Finds exactly the rows that `whereHas` with the same arguments leaves out. */
   whereDoesntHave<K extends MorphNames<M>>(name: K, kinds?: KindConditions<M[K]>): this
   whereDoesntHave<K extends RelationNames<M>>(name: K, refine?: (query: RelatedConditions<M[K]>) => unknown): this
   whereDoesntHave(name: PropertyKey, condition?: any): this {
-    const { declaration, morph } = declarationOf(this.#target.model, name as string, condition)
-    if (morph !== undefined) {
-      // The existence is null when the type column is. With `not`, neither filter would find such a row.
-      return this.#add('and', sql`${parentExists(morph, name as string, this.#level, condition)} is not true`)
-    }
-    return this.#add('and', sql`not ${relatedExists(declaration, this.#level, condition)}`)
+    return this.#add('and', sql`not ${this.#hasRelated(name as string, condition)}`)
   }
 
   /** Compares the number of related rows, and with `refine` only of those that match it. */
@@ -155,6 +146,13 @@ export class Conditions<M, R> {
     const declaration = singleDeclarationOf(this.#target.model, name as string, 'whereCount', refine)
     const found = relatedValue(sql`count(*)`, declaration, this.#level, refine)
     return this.#add('and', sql`${found} ${sql.raw(operator)} ${parameter(count)}`)
+  }
+
+  /** Never `null`, so that `not` in front of it finds the other rows. */
+  #hasRelated(name: string, condition: any): Expression {
+    const { declaration, morph } = declarationOf(this.#target.model, name, condition)
+    if (morph !== undefined) return parentExists(morph, this.#level, condition)
+    return relatedExists(declaration, this.#level, condition)
   }
 
   #add(joinedWith: 'and' | 'or', expression: Expression | undefined): this {
@@ -176,7 +174,7 @@ export class Conditions<M, R> {
   }
 
   #compare(name: string, operator: string, value: unknown): Expression {
-    const column = sql.id(this.#alias, storedName(this.#target, name))
+    const column = columnAt(this.#target, name, this.#level)
     if (!OPERATORS.includes(operator)) throw new Error(`where does not know the operator "${operator}".`)
     if (operator === 'in') return sql`${column} = any(${this.#listFor(name, value)})`
     if (operator === 'not in') return sql`${column} <> all(${this.#listFor(name, value)})`
@@ -313,8 +311,7 @@ export class Query<M, R> extends Conditions<M, R> {
   readonly #loads = new Map<string, Load>()
   /** By the name of the property. */
   readonly #aggregates = new Map<string, SelectedAggregate>()
-  readonly #order: Expression[] = []
-  #startsDescending = false
+  readonly #order: Sorting[] = []
   #isOrderedById = false
   #limit: number | undefined
 
@@ -393,8 +390,6 @@ export class Query<M, R> extends Conditions<M, R> {
       return
     }
 
-    checkMorph(morph)
-    if (hasCallback) checkChoice(morph, name, refine)
     const kinds = Object.keys(morph.kinds).map((kind) => [
       kind,
       childFor(name, morph.declarationOf(kind), refine?.[kind]),
@@ -423,12 +418,11 @@ export class Query<M, R> extends Conditions<M, R> {
   orderBy(column: keyof R | keyof AggregatesOf<M>, direction: 'asc' | 'desc' = 'asc'): this {
     checkDirection(direction)
     const aggregate = this.#aggregates.get(column as string)
-    const sorted =
+    this.#order.push(
       aggregate === undefined
-        ? sql`${sql.id(storedName(this.#target, column as string))} ${sql.raw(direction)}`
-        : sql`${sql.id(aggregate.alias)} ${sql.raw(direction)} nulls last`
-    if (this.#order.length === 0) this.#startsDescending = direction === 'desc'
-    this.#order.push(sorted)
+        ? { column: sql.id(storedName(this.#target, column as string)), direction }
+        : { column: sql.id(aggregate.alias), direction, nullsLast: true },
+    )
     if (column === 'id') this.#isOrderedById = true
     return this
   }
@@ -503,7 +497,7 @@ export class Query<M, R> extends Conditions<M, R> {
 
   async #read({ required, limit, offset = 0 }: Selection): Promise<M[]> {
     const rows = await this.#run(this.#select({ required, limit, offset }))
-    const models = rows.map((row) => this.#modelFrom(row))
+    const models = rows.map(this.#reader())
     await loadInto(models, this, 'missing')
     return models as M[]
   }
@@ -513,14 +507,12 @@ export class Query<M, R> extends Conditions<M, R> {
     const columns = this.#columns()
     if (this.#declaration !== undefined && limit !== undefined) {
       const part = sql`${parameter(limit)} offset ${parameter(offset)}`
-      return firstOf(rows, 0, columns, this.#uniqueOrder(), this.#startsDescending, part)
+      return firstOf(rows, 0, columns, this.#uniqueOrder(), part)
     }
 
-    const isOrdered = limit !== undefined || this.#order.length > 0
-    const order = limit === undefined ? sql.join(this.#order) : this.#uniqueOrder()
+    const order = limit === undefined ? this.#order : this.#uniqueOrder()
     return sql`
-      select ${columns} from ${rows.from} ${whereAll(conditionsOf(rows))}
-      ${isOrdered ? sql`order by ${order}` : sql``}
+      select ${columns} ${fromRows(rows)} ${orderedBy(order)}
       ${limitedTo(limit)} offset ${parameter(offset)}
     `
   }
@@ -535,13 +527,17 @@ export class Query<M, R> extends Conditions<M, R> {
     return [...this.#aggregates.values()].map(({ expression, alias }) => sql`${expression} as ${sql.id(alias)}`)
   }
 
-  #modelFrom(row: Record<string, unknown>): Record<string, unknown> {
-    const model = modelFrom(this.#model, row)
-    for (const { property, alias, source, read } of this.#aggregates.values()) {
-      setAggregate(model, property, read(row[alias]), source)
+  /** Makes the model of each row of one result. */
+  #reader(): (row: Record<string, unknown>) => Record<string, unknown> {
+    const setJoin = this.#declaration && joinSetter(this.#declaration)
+    return (row) => {
+      const model = modelFrom(this.#model, row)
+      for (const { property, alias, source, read } of this.#aggregates.values()) {
+        setAggregate(model, property, read(row[alias]), source)
+      }
+      setJoin?.(model, row)
+      return model
     }
-    if (this.#declaration !== undefined) setJoin(model, this.#declaration, row)
-    return model
   }
 
   async #readAggregates(ids: readonly unknown[]): Promise<Map<unknown, ReadonlyMap<string, unknown>>> {
@@ -556,8 +552,8 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   /** Postgres can give rows without an order, or with equal values, in another order each time. */
-  #uniqueOrder(): Expression {
-    return sql.join(this.#isOrderedById ? this.#order : [...this.#order, sql.id('id')])
+  #uniqueOrder(): readonly Sorting[] {
+    return this.#isOrderedById ? this.#order : [...this.#order, { column: sql.id('id'), direction: 'asc' }]
   }
 
   async #readFor(keys: readonly unknown[]): Promise<Map<unknown, Record<string, unknown>[]>> {
@@ -573,7 +569,8 @@ export class Query<M, R> extends Conditions<M, R> {
       const value = readInteger(row[OWNER_KEY], OWNER_KEY)
       return isPlain ? value : keys[value - 1]
     })
-    return new Map([...rowsByKey].map(([key, rows]) => [key, rows.map((row) => this.#modelFrom(row))]))
+    const read = this.#reader()
+    return new Map([...rowsByKey].map(([key, rows]) => [key, rows.map(read)]))
   }
 
   /** The key of each row comes back as `owner.key`. */
@@ -582,7 +579,7 @@ export class Query<M, R> extends Conditions<M, R> {
     const { from, where } = matching(this.#rows, this)
     return sql`
       select ${key} as ${sql.id(OWNER_KEY)}, ${this.#columns()}
-      from ${from} ${whereAll([sql`${key} = any(${parameter(keys)})`, ...where])} order by ${this.#uniqueOrder()}
+      from ${from} ${whereAll([sql`${key} = any(${parameter(keys)})`, ...where])} ${orderedBy(this.#uniqueOrder())}
     `
   }
 
@@ -599,19 +596,18 @@ export class Query<M, R> extends Conditions<M, R> {
     const order = this.#uniqueOrder()
     const rowsOfKey =
       this.#limit === undefined
-        ? sql`(select ${columns} from ${rows.from} ${whereAll(conditionsOf(rows))})`
-        : firstOf(rows, 0, columns, order, this.#startsDescending, sql`${parameter(this.#limit)}`)
+        ? sql`(select ${columns} ${fromRows(rows)})`
+        : firstOf(rows, 0, columns, order, sql`${parameter(this.#limit)}`)
     // Without the order outside too, Postgres does not promise that the rows keep it.
     return sql`
       select o.at as ${sql.id(OWNER_KEY)}, t0.* from unnest(${list}) with ordinality as o(key, at)
-      cross join lateral ${rowsOfKey} as t0 order by ${order}
+      cross join lateral ${rowsOfKey} as t0 ${orderedBy(order)}
     `
   }
 
   /** One row for each match, up to the limit. */
   #matches(): Expression {
-    const rows = this.#matchingRows()
-    return sql`select 1 from ${rows.from} ${whereAll(conditionsOf(rows))} ${limitedTo(this.#limit)}`
+    return sql`select 1 ${fromRows(this.#matchingRows())} ${limitedTo(this.#limit)}`
   }
 
   #matchingRows(required?: Conditions<any, any>): Rows {
@@ -622,7 +618,7 @@ export class Query<M, R> extends Conditions<M, R> {
   }
 
   #run(statement: Expression) {
-    return currentDatabase().run(statement as Statement, this.#madeIn)
+    return currentDatabase().run(statement, this.#madeIn)
   }
 }
 

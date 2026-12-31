@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test'
 import { id, model, string } from '../src/index.ts'
 import { addComment, addPost, addUser, createBlogTables, day } from './blog.ts'
 import { databaseApp, inCommand, ownDatabase, recordStatements } from './database.ts'
-import { errorOf, send } from './helpers.ts'
+import { errorOf, idsOf, send } from './helpers.ts'
 import { Comment, Letter, Post, User } from './types/blog.ts'
 
 const { url, client } = await ownDatabase()
@@ -13,8 +13,6 @@ await inCommand(app, createBlogTables)
 beforeEach(async () => {
   await client.query('truncate users, posts, videos, comments, letters, owners restart identity')
 })
-
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
 
 type AnyModel = { query(): any }
 

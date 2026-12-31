@@ -3,6 +3,7 @@ import { beforeEach, test } from 'node:test'
 import { boolean, id, integer, model, string } from '../src/index.ts'
 import { addComment, addPost, addUser, createBlogTables } from './blog.ts'
 import { databaseApp, inCommand, ownDatabase, recordStatements } from './database.ts'
+import { idsOf } from './helpers.ts'
 import { Pair, Post, User, Video } from './types/blog.ts'
 
 const MOST_VOTES = 10
@@ -69,8 +70,6 @@ await inCommand(app, createBlogTables)
 beforeEach(async () => {
   await client.query('truncate users, posts, videos, comments, pairs restart identity')
 })
-
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
 
 type AnyModel = { query(): any; load: any; loadMissing: any }
 

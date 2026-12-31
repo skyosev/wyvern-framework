@@ -64,6 +64,13 @@ interface OrderedColumn {
   readonly direction: 'asc' | 'desc'
 }
 
+/** One part of an `order by`. */
+export interface Sorting {
+  readonly column: Expression
+  readonly direction: 'asc' | 'desc'
+  readonly nullsLast?: boolean
+}
+
 /** The order in which `one` looks at the rows. */
 export class Order<R = any> {
   readonly #columns: OrderedColumn[]
@@ -194,13 +201,13 @@ export function relatedValue(
   level: number,
   refine?: (query: Conditions<any, any>) => unknown,
 ): Expression {
-  const ownKey = sql.id(aliasOf(level), columnName(declaration.owner, declaration.ownKey))
+  const ownKey = columnAt({ model: declaration.owner }, declaration.ownKey, level)
   const refined = refine === undefined ? declaration : derive(declaration, { kind: 'filtered', refine })
   const rows = rowsOf(refined, level + 1, { one: ownKey })
   // Postgres turns an `exists` into a join, which is fast when the steps only add conditions. Any other step has a
   // subquery, and the join would run it for each pair of rows. An `offset` prevents the join.
   const withoutJoin = isFlat(declaration) ? sql`` : sql`offset 0`
-  return sql`(select ${what} from ${rows.from} ${whereAll(conditionsOf(rows))} ${withoutJoin})`
+  return sql`(select ${what} ${fromRows(rows)} ${withoutJoin})`
 }
 
 /** Whether a row is related to the row at `level`, and with `refine` a row that matches it. */
@@ -215,17 +222,14 @@ export function relatedExists(
 
 /** The one row that `order` puts first. A row with null in a column of the order is never picked. */
 function firstRowOf(rows: Rows, target: Target, level: number, order: (query: Order) => unknown): Rows {
-  const alias = aliasOf(level)
-  const columns = decidingColumns(order).map(({ name, direction }) => ({
-    column: sql.id(alias, storedName(target, name)),
+  const alias = sql.id(aliasOf(level))
+  const sorted = decidingColumns(order).map(({ name, direction }) => ({
+    column: columnAt(target, name, level),
     direction,
   }))
-  const isPresent = columns.slice(0, -1).map(({ column }) => sql`${column} is not null`)
-  const sorted = sql.join(columns.map(({ column, direction }) => sql`${column} ${sql.raw(direction)}`))
-  const startsDescending = columns[0]!.direction === 'desc'
+  const isPresent = sorted.slice(0, -1).map(({ column }) => sql`${column} is not null`)
   const present: Rows = { ...rows, where: [...rows.where, ...isPresent] }
-  const first = firstOf(present, level, sql`${sql.id(alias)}.*`, sorted, startsDescending, sql`1`)
-  return { from: sql`${first} as ${sql.id(alias)}`, where: [] }
+  return { from: sql`${firstOf(present, level, sql`${alias}.*`, sorted, sql`1`)} as ${alias}`, where: [] }
 }
 
 /** The columns that decide a pick. The last one is always `id`: it is unique, so nothing after it can decide. */
@@ -240,11 +244,10 @@ function decidingColumns(order: (query: Order) => unknown): OrderedColumn[] {
 /** The rows of `next` for all `rows` together, each of them once. */
 function rowsBehind(rows: Rows, model: ModelDefinition, level: number, next: Declaration): Rows {
   const alias = sql.id(aliasOf(level))
-  const ownKey = sql.id(aliasOf(level), columnName(model, next.ownKey))
-  const where = whereAll(conditionsOf(rows))
+  const ownKey = columnAt({ model }, next.ownKey, level)
   const picks = next.steps.some(({ kind }) => kind === 'one')
   if (!picks) {
-    return rowsOf(next, level, { many: (key) => sql`${key} in (select ${ownKey} from ${rows.from} ${where})` })
+    return rowsOf(next, level, { many: (key) => sql`${key} in (select ${ownKey} ${fromRows(rows)})` })
   }
 
   // With `in`, the pick would give one row for all `rows` together, and not one for each of them.
@@ -256,8 +259,8 @@ function rowsBehind(rows: Rows, model: ModelDefinition, level: number, next: Dec
       sql`${alias}.id in (
         select ${pickedAlias}.id from ${rows.from}
         cross join lateral (
-          select ${pickedAlias}.* from ${picked.from} ${whereAll(conditionsOf(picked))}
-        ) as ${pickedAlias} ${where}
+          select ${pickedAlias}.* ${fromRows(picked)}
+        ) as ${pickedAlias} ${whereAll(conditionsOf(rows))}
       )`,
     ],
   }
@@ -313,6 +316,18 @@ function checkJoin(declaration: Declaration, { table, relatedKey }: NonNullable<
   }
 }
 
+/** The types refuse these names too, but only in an object that is written in the call. */
+export function refuseSetValues(
+  { related, relatedKey, fixed }: Declaration,
+  method: string,
+  values: Readonly<Record<string, unknown>>,
+  alsoSet: readonly string[] = [],
+): void {
+  const refused = [relatedKey, ...Object.keys(fixed), ...alsoSet].find((name) => values[name] !== undefined)
+  if (refused === undefined) return
+  throw new Error(`The relationship to ${related.name} sets ${refused} itself, so ${method} cannot take it.`)
+}
+
 /** The name in the target of a column that the declaration names: with a join table, the column is in that table. */
 function nameInTarget({ join }: Declaration, name: string): string {
   return join === undefined ? name : JOIN_PREFIX + name
@@ -320,7 +335,11 @@ function nameInTarget({ join }: Declaration, name: string): string {
 
 export function keyColumn(declaration: Declaration, level: number): Expression {
   const name = nameInTarget(declaration, declaration.relatedKey)
-  return sql.id(aliasOf(level), storedName(targetBeforeSteps(declaration), name))
+  return columnAt(targetBeforeSteps(declaration), name, level)
+}
+
+export function columnAt(target: Target, name: string, level: number): Expression {
+  return sql.id(aliasOf(level), storedName(target, name))
 }
 
 export function tableAt(model: ModelDefinition, level: number): Expression {
@@ -346,7 +365,7 @@ function joinedTablesAt(
  * A relationship can lead to a table that the query already reads, so each level has a name of its own. The name of the
  * table is not in it: another table can have the longer name, and Postgres cuts a long one off without an error.
  */
-export function aliasOf(level: number): string {
+function aliasOf(level: number): string {
   return `t${level}`
 }
 
@@ -357,12 +376,26 @@ export function matching(rows: Rows, ...groups: Conditions<any, any>[]): Rows {
 }
 
 /** `where`, with `key` as an equality: for a use that takes all rows. */
-export function conditionsOf({ where, key }: Rows): readonly unknown[] {
+function conditionsOf({ where, key }: Rows): readonly unknown[] {
   return key === undefined ? where : [sql`${key.column} = ${key.value}`, ...where]
 }
 
 export function whereAll(conditions: readonly unknown[]): Expression {
   return conditions.length === 0 ? sql`` : sql`where ${sql.join(conditions, sql` and `)}`
+}
+
+/** `from … where …`, for a use that takes all rows. */
+export function fromRows(rows: Rows): Expression {
+  return sql`from ${rows.from} ${whereAll(conditionsOf(rows))}`
+}
+
+/** `order by …`, or nothing without an order. */
+export function orderedBy(order: readonly Sorting[]): Expression {
+  if (order.length === 0) return sql``
+  const parts = order.map(
+    ({ column, direction, nullsLast }) => sql`${column} ${sql.raw(nullsLast ? `${direction} nulls last` : direction)}`,
+  )
+  return sql`order by ${sql.join(parts)}`
 }
 
 /**
@@ -376,8 +409,7 @@ export function firstOf(
   rows: Rows,
   level: number,
   what: Expression,
-  order: Expression,
-  isDescending: boolean,
+  order: readonly Sorting[],
   limit: Expression,
 ): Expression {
   const { from, where, key } = rows
@@ -386,7 +418,7 @@ export function firstOf(
     // `offset 0` makes Postgres find the rows before it looks at the order.
     return sql`(
       select ${what} from (select ${alias}.* from ${from} ${whereAll(where)} offset 0) as ${alias}
-      order by ${order} limit ${limit}
+      ${orderedBy(order)} limit ${limit}
     )`
   }
 
@@ -394,6 +426,6 @@ export function firstOf(
   const isInRange = sql`${column} between ${value} and ${value}`
   return sql`(
     select ${what} from ${from} ${whereAll([isInRange, ...where])}
-    order by ${column} ${sql.raw(isDescending ? 'desc' : 'asc')}, ${order} limit ${limit}
+    ${orderedBy([{ column, direction: order[0]!.direction }, ...order])} limit ${limit}
   )`
 }

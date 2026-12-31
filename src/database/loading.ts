@@ -15,7 +15,7 @@ export type Load = { readonly hasCallback: boolean } & (
 /** One result, held back until every query has succeeded. */
 interface Assignment {
   check(): void
-  apply(): void
+  apply?(): void
 }
 
 /** What a call has read, and not yet put into the models. */
@@ -43,7 +43,8 @@ const sent = new WeakMap<object, Sent>()
 
 /**
  * What JSON gets beside the visible columns and the loaded relationships.
- * Only for reading, because a model without an entry gets one that is not kept. `setAggregate` and `setJoin` add to it.
+ * Only for reading, because a model without an entry gets one that is not kept. `setAggregate` and `joinSetter` add to
+ * it.
  */
 export function sentWith(model: object): Sent {
   return sent.get(model) ?? { aggregates: new Map() }
@@ -54,15 +55,21 @@ export function setAggregate(model: StoredModel, name: string, value: unknown, s
   keptFor(model).aggregates.set(name, source)
 }
 
-/** Gives the model its join row, if the declaration has one. In `row`, its columns have the names of `joinColumns`. */
-export function setJoin(model: StoredModel, declaration: Declaration, row: StoredModel): void {
+/**
+ * Gives a model its join row, if the declaration has one. In `row`, its columns have the names of `joinColumns`.
+ * One setter serves all rows of a result.
+ */
+export function joinSetter(declaration: Declaration): (model: StoredModel, row: StoredModel) => void {
   const names = joinRowNames(declaration)
-  if (declaration.join === undefined || names.length === 0) return
+  if (declaration.join === undefined || names.length === 0) return () => {}
 
   const { table } = declaration.join
-  const values = names.map((name) => [name, readValue(table, name, row[joinColumnName(table, name)])])
-  model.join = Object.fromEntries(values)
-  keptFor(model).join = names.filter((name) => !isHidden(table, name))
+  const columns = names.map((name) => ({ name, stored: joinColumnName(table, name) }))
+  const visible = names.filter((name) => !isHidden(table, name))
+  return (model, row) => {
+    model.join = Object.fromEntries(columns.map(({ name, stored }) => [name, readValue(table, name, row[stored])]))
+    keptFor(model).join = visible
+  }
 }
 
 function keptFor(model: object): Sent {
@@ -119,7 +126,7 @@ export async function loadInto(
   await planLoads(owners, query, mode, plan)
   // Without an `await` from here on, no other call can load in between.
   for (const { check } of plan.assignments) check()
-  for (const { apply } of plan.assignments) apply()
+  for (const { apply } of plan.assignments) apply?.()
 }
 
 function refuseLoaded(owners: readonly StoredModel[], query: Query<any, any>): void {
@@ -179,8 +186,8 @@ async function planParents(
   for (const owner of owners) noteType(owner, name, morph.typeKey, plan)
 
   for (const [kind, ownersOfKind] of ownersByKind) {
-    const values = kind === null ? ownersOfKind.map(() => null) : await valuesFor(ownersOfKind, kinds[kind]!)
-    for (const [index, owner] of ownersOfKind.entries()) planValue(owner, name, values[index], plan)
+    if (kind === null) for (const owner of ownersOfKind) planValue(owner, name, null, plan)
+    else await planRelated(ownersOfKind, name, kinds[kind]!, plan)
   }
 }
 
@@ -193,7 +200,6 @@ function noteType(owner: StoredModel, name: string, typeKey: string, plan: Plan)
       if (owner[typeKey] === type && !isChanging(owner, typeKey)) return
       throw new Error(`${owner.constructor.name}.${name} cannot be loaded while ${typeKey} changes.`)
     },
-    apply() {},
   })
 }
 

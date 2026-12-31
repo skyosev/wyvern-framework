@@ -1,9 +1,9 @@
 import { sql } from 'kysely'
-import { columnName, columnOf, readInteger } from './columns.ts'
+import { columnOf, readInteger } from './columns.ts'
 import type { ColumnKind } from './columns.ts'
 import type { ModelDefinition } from './model.ts'
 import type { Conditions } from './query.ts'
-import { aliasOf, relatedExists, relatedValue, targetOf } from './related-rows.ts'
+import { columnAt, relatedExists, relatedValue, targetOf } from './related-rows.ts'
 import type { Expression } from './related-rows.ts'
 import { singleDeclarationOf } from './relations.ts'
 
@@ -63,7 +63,7 @@ export function columnAggregateOf(
   const { kind, format } = columnOf(target, column)
   const property = `${name}${capitalized(aggregate)}${capitalized(column)}`
   const isIntegerAverage = aggregate === 'avg' && kind === 'integer'
-  const stored = sql.id(aliasOf(1), columnName(target, column))
+  const stored = columnAt({ model: target }, column, 1)
   return {
     property,
     source: `${name}.${column}`,

@@ -1,13 +1,11 @@
 import { sql } from 'kysely'
-import { columnName, readInteger } from './columns.ts'
+import { columnName, readInteger, storedValues } from './columns.ts'
 import type { Described } from './columns.ts'
 import { currentDatabase, parameter } from './connection.ts'
-import type { Statement } from './connection.ts'
-import { setJoin } from './loading.ts'
-import { isModel, storedValues } from './model.ts'
-import { checkDeclaration, joinColumns, whereAll } from './related-rows.ts'
+import { joinSetter } from './loading.ts'
+import { assignmentsOf, isModel } from './model.ts'
+import { checkDeclaration, joinColumns, refuseSetValues, whereAll } from './related-rows.ts'
 import type { Declaration, Expression } from './related-rows.ts'
-import { refuseSetValues } from './relations.ts'
 
 type StoredModel = Record<string, unknown>
 
@@ -82,8 +80,8 @@ export class Links {
     const items = this.#itemsOf('toggle', given)
     return currentDatabase().transaction(async () => {
       await this.#lockOwner()
-      const detached = await this.#delete('= any', items.map(({ id }) => id))
-      return this.#link(items.filter(({ id }) => !detached.includes(id)), detached)
+      const detached = new Set(await this.#delete('= any', items.map(({ id }) => id)))
+      return this.#link(items.filter(({ id }) => !detached.has(id)), detached)
     })
   }
 
@@ -108,7 +106,7 @@ export class Links {
       const model = (await this.#declaration.related.create(values)) as StoredModel
       const item = { id: model.id as number, isJoinRow: true, values: joinValues }
       const [row] = await this.#insert([item], 'fail')
-      setJoin(model, this.#declaration, row!)
+      joinSetter(this.#declaration)(model, row!)
       return model
     })
   }
@@ -154,21 +152,22 @@ export class Links {
   /** Two calls that lock the same owner run one after another. */
   async #lockOwner(): Promise<void> {
     const { owner, ownKey } = this.#declaration
-    await run(sql`
+    await currentDatabase().run(sql`
       select 1 from ${sql.id(owner.table)}
       where ${sql.id(columnName(owner, ownKey))} = ${parameter(this.#owner[ownKey])} for no key update
     `)
   }
 
   /** Writes the given values to the links that exist, and inserts the others. */
-  async #link(items: readonly Item[], detached: readonly number[] = []): Promise<Changes> {
+  async #link(items: readonly Item[], detached: Iterable<number> = []): Promise<Changes> {
     const present = await this.#writeExisting(items)
     // Without a unique index, an insert of an existing link would double it.
     const missing = items.filter(({ id }) => !present.found.has(id))
     const attached = this.#idsIn(await this.#insert(missing, 'skip'))
 
     // Another call has just made these links, with values of its own.
-    const skipped = missing.filter(({ id }) => !attached.includes(id))
+    const inserted = new Set(attached)
+    const skipped = missing.filter(({ id }) => !inserted.has(id))
     const late = await this.#writeExisting(skipped)
     // Another unique index, or a link with other fixed values, is in the way. This insert makes Postgres name the
     // index. When the other link is gone by now, it succeeds.
@@ -194,7 +193,7 @@ export class Links {
       const { values } = group[0]!
       const hasValues = values.size > 0
       const links = this.#where('= any', group.map(({ id }) => id))
-      const rows = await run(
+      const rows = await currentDatabase().run(
         hasValues
           ? sql`update ${this.#from} set ${this.#assignments(values)} ${links} returning ${this.#linkId}`
           : sql`select ${this.#linkId} from ${this.#from} ${links}`,
@@ -209,8 +208,7 @@ export class Links {
   #assignments(values: ReadonlyMap<string, unknown>): Expression {
     // With a time that is a fixed value, the link would leave its own relationship.
     const times = ['updatedAt'].filter((name) => !Object.hasOwn(this.#declaration.fixed, name))
-    const all = new Map([...storedValues(this.#table, {}, times), ...values])
-    return sql.join([...all].map(([name, value]) => sql`${sql.id(name)} = ${parameter(value)}`))
+    return assignmentsOf(new Map([...storedValues(this.#table, {}, times), ...values]))
   }
 
   /**
@@ -228,7 +226,7 @@ export class Links {
     const names = [...new Set(rows.flatMap((row) => [...row.keys()]))]
     const valuesOf = (row: ReadonlyMap<string, unknown>) =>
       sql.join(names.map((name) => (row.has(name) ? parameter(row.get(name)) : sql`default`)))
-    return run(sql`
+    return currentDatabase().run(sql`
       insert into ${this.#from} (${sql.join(names.map((name) => sql.id(name)))})
       values ${sql.join(rows.map((row) => sql`(${valuesOf(row)})`))}
       ${whenLinked === 'skip' ? sql`on conflict do nothing` : sql``}
@@ -237,9 +235,10 @@ export class Links {
   }
 
   async #delete(comparison: '= any' | '<> all', ids: readonly number[]): Promise<number[]> {
-    return this.#idsIn(
-      await run(sql`delete from ${this.#from} ${this.#where(comparison, ids)} returning ${this.#linkId}`),
-    )
+    const rows = await currentDatabase().run(sql`
+      delete from ${this.#from} ${this.#where(comparison, ids)} returning ${this.#linkId}
+    `)
+    return this.#idsIn(rows)
   }
 
   get #from(): Expression {
@@ -271,10 +270,6 @@ function listOf(given: unknown): readonly unknown[] {
 }
 
 /** Without a unique index, one id can have several links. */
-function ascending(ids: readonly number[]): number[] {
+function ascending(ids: Iterable<number>): number[] {
   return [...new Set(ids)].sort((a, b) => a - b)
-}
-
-function run(statement: Expression): Promise<StoredModel[]> {
-  return currentDatabase().run(statement as Statement)
 }

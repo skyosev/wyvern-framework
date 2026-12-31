@@ -2,11 +2,11 @@ import { Links } from './join-writes.ts'
 import type { Changes } from './join-writes.ts'
 import { readOne } from './loading.ts'
 import type { extremes, ModelDefinition, RowOf, sums } from './model.ts'
-import { MorphTo, morphPartsOf } from './morph-to.ts'
+import { checkMorph, MorphTo, morphPartsOf, notLoaded } from './morph-to.ts'
 import type { Morph } from './morph-to.ts'
 import { Query } from './query.ts'
 import type { Conditions, Loader, Loads } from './query.ts'
-import { checkDeclaration, derive, targetOf } from './related-rows.ts'
+import { checkDeclaration, derive, refuseSetValues, targetOf } from './related-rows.ts'
 import type { Declaration, Order } from './related-rows.ts'
 
 // Exist only as types. They stand in exported interfaces and classes, so that a package can publish loaded models.
@@ -191,7 +191,8 @@ export class Relation<T, M, R, J extends boolean = false, A extends boolean = fa
     // Not a member of the class, because only the type of a loaded relationship has it.
     Object.defineProperty(this.prototype, 'value', {
       get(this: Relation<unknown, unknown, unknown>) {
-        throw notLoaded(this.#declaration)
+        const declaration = this.#declaration
+        throw notLoaded(declaration.owner, targetOf(declaration).model.name + foreignKeyOf(declaration))
       },
     })
   }
@@ -298,18 +299,6 @@ export class ManyToMany<M, P, R, V, I, J, New extends unknown[]> extends Relatio
   }
 }
 
-/** The types refuse these names too, but only in an object that is written in the call. */
-export function refuseSetValues(
-  { related, relatedKey, fixed }: Declaration,
-  method: string,
-  values: StoredModel,
-  alsoSet: readonly string[] = [],
-): void {
-  const refused = [relatedKey, ...Object.keys(fixed), ...alsoSet].find((name) => values[name] !== undefined)
-  if (refused === undefined) return
-  throw new Error(`The relationship to ${related.name} sets ${refused} itself, so ${method} cannot take it.`)
-}
-
 /** A relationship leads to one model, or to one of several kinds. */
 type Parts = { declaration: Declaration; morph?: undefined } | { declaration?: undefined; morph: Morph }
 
@@ -319,9 +308,13 @@ export function declarationOf(model: ModelDefinition, name: string, refine?: unk
   // From the prototype, because the name of a column is not the name of a getter.
   const readGetter = (blank: StoredModel) => Reflect.get(model.prototype, name, blank)
   const parts = partsFrom(model, readGetter, `The getter "${name}"`, missing)
-  if (refine === undefined) return parts
-  if (parts.morph === undefined) checkCallback(model, name, refine)
-  else checkCallbacks(model, name, refine)
+  if (parts.morph === undefined) {
+    checkCallback(model, name, refine)
+    return parts
+  }
+
+  checkMorph(parts.morph)
+  if (refine !== undefined) checkCallbacks(parts.morph, name, refine)
   return parts
 }
 
@@ -330,12 +323,20 @@ function checkCallback(model: ModelDefinition, name: string, refine: unknown): v
   throw new TypeError(`${model.name}.${name} has one kind of model, so it takes one callback.`)
 }
 
-function checkCallbacks(model: ModelDefinition, name: string, refine: unknown): void {
+/** An object with a callback for some of the kinds. */
+function checkCallbacks({ owner, kinds }: Morph, name: string, refine: unknown): void {
   const isObject = typeof refine === 'object' && refine !== null
-  if (isObject && Object.values(refine).every((each) => each === undefined || typeof each === 'function')) return
-  throw new TypeError(
-    `${model.name}.${name} has several kinds of models, so it takes an object with a callback for each kind.`,
-  )
+  if (!isObject || !Object.values(refine).every((each) => each === undefined || typeof each === 'function')) {
+    throw new TypeError(
+      `${owner.name}.${name} has several kinds of models, so it takes an object with a callback for each kind.`,
+    )
+  }
+
+  const chosen = Object.keys(refine)
+  if (chosen.length === 0) throw new Error(`${name} needs at least one kind.`)
+
+  const unknown = chosen.find((kind) => !Object.hasOwn(kinds, kind))
+  if (unknown !== undefined) throw new Error(`${owner.name}.${name} has no kind "${unknown}".`)
 }
 
 /** For a `method` whose result makes sense only for one related model. */
@@ -366,18 +367,15 @@ class WrongRelationship extends Error {}
  * fails, also when a callback of the getter reads the column later.
  */
 function blankOf(model: ModelDefinition, reader: string): StoredModel {
-  const blank: StoredModel = Object.create(model.prototype)
-  for (const name of Object.keys(model.columns)) {
-    Object.defineProperty(blank, name, {
-      get() {
-        throw new WrongRelationship(
-          `${reader} of ${model.name} reads the column "${name}", which has no value without a row, ` +
-            'so it cannot be used as a relationship.',
-        )
-      },
-    })
-  }
-  return blank
+  return new Proxy<StoredModel>(Object.create(model.prototype), {
+    get(target, name, blank) {
+      if (!Object.hasOwn(model.columns, name)) return Reflect.get(target, name, blank)
+      throw new WrongRelationship(
+        `${reader} of ${model.name} reads the column "${String(name)}", which has no value without a row, ` +
+          'so it cannot be used as a relationship.',
+      )
+    },
+  })
 }
 
 /** Reads the relationship without a row, because one query reads the related rows of many models. */
@@ -407,14 +405,6 @@ function partsFrom(
     throw new WrongRelationship(`${reader} of ${model.name} must start from the model that it gets.`)
   }
   return parts
-}
-
-function notLoaded(declaration: Declaration): Error {
-  const { owner } = declaration
-  return new Error(
-    `This ${owner.name} was read without its relationship to ${targetOf(declaration).model.name}` +
-      `${foreignKeyOf(declaration)}. Add it to with(...), or read it with .get().`,
-  )
 }
 
 /** Tells two relationships to one model apart. */

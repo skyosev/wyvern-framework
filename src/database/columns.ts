@@ -5,12 +5,7 @@ export interface Flags {
   /** `create` accepts a model without this column. */
   optional: boolean
   hidden: boolean
-  /** The type of a sum of the column, or `never`. */
-  sum: unknown
-  /** Postgres has a smallest and a largest value of the column. */
-  extreme: boolean
-  /** How the column stores a key, if it can. A `decimal` cannot: it is a string only in TypeScript. */
-  key: 'number' | 'text' | 'none'
+  kind: ColumnKind
 }
 
 export type ColumnKind = 'integer' | 'text' | 'decimal' | 'boolean' | 'json' | 'timestamp'
@@ -31,16 +26,10 @@ const definition: unique symbol = Symbol('definition')
 
 export interface Column<T, F extends Flags> {
   readonly [definition]: Definition<T>
-  nullable(): Column<
-    T | null,
-    { optional: true; hidden: F['hidden']; sum: F['sum']; extreme: F['extreme']; key: F['key'] }
-  >
-  default(): Column<T, { optional: true; hidden: F['hidden']; sum: F['sum']; extreme: F['extreme']; key: F['key'] }>
+  nullable(): Column<T | null, { optional: true; hidden: F['hidden']; kind: F['kind'] }>
+  default(): Column<T, { optional: true; hidden: F['hidden']; kind: F['kind'] }>
   /** The column can be read on the server, and is left out of JSON. */
-  hidden(): Column<
-    T,
-    { optional: F['optional']; hidden: true; sum: F['sum']; extreme: F['extreme']; key: F['key'] }
-  >
+  hidden(): Column<T, { optional: F['optional']; hidden: true; kind: F['kind'] }>
 }
 
 export type Columns = Record<string, Column<any, any>>
@@ -51,9 +40,7 @@ export interface Described {
   readonly columns: Columns
 }
 
-type Plain<Key extends Flags['key']> = { optional: false; hidden: false; sum: never; extreme: true; key: Key }
-type Summed<T, Key extends Flags['key']> = { optional: false; hidden: false; sum: T; extreme: true; key: Key }
-type Unordered = { optional: false; hidden: false; sum: never; extreme: false; key: 'none' }
+type Plain<Kind extends ColumnKind> = { optional: false; hidden: false; kind: Kind }
 
 /** Tells the framework from an application that calls the constructor of a model. */
 export const FROM_DATABASE: unique symbol = Symbol('from database')
@@ -82,7 +69,7 @@ const moment: Format<Date> = {
 // `pg` would write an array as an array of Postgres.
 const asJson: Format<any> = { write: (value) => JSON.stringify(value), read: (value) => value }
 
-export function id(): Column<number, { optional: true; hidden: false; sum: never; extreme: true; key: 'number' }> {
+export function id(): Column<number, { optional: true; hidden: false; kind: 'integer' }> {
   return column('integer', wholeNumber)
 }
 
@@ -91,23 +78,23 @@ export function string<T extends string = string>(): Column<NoInfer<T>, Plain<'t
   return column('text', unchanged)
 }
 
-export function integer(): Column<number, Summed<number, 'number'>> {
+export function integer(): Column<number, Plain<'integer'>> {
   return column('integer', wholeNumber)
 }
 
-export function decimal(): Column<string, Summed<string, 'none'>> {
+export function decimal(): Column<string, Plain<'decimal'>> {
   return column('decimal', unchanged)
 }
 
-export function boolean(): Column<boolean, Unordered> {
+export function boolean(): Column<boolean, Plain<'boolean'>> {
   return column('boolean', unchanged)
 }
 
-export function timestamp(): Column<Date, Plain<'none'>> {
+export function timestamp(): Column<Date, Plain<'timestamp'>> {
   return column('timestamp', moment)
 }
 
-export function json<T = unknown>(): Column<NoInfer<T>, Unordered> {
+export function json<T = unknown>(): Column<NoInfer<T>, Plain<'json'>> {
   return column('json', asJson)
 }
 
@@ -152,13 +139,30 @@ export function columnList(model: Described): unknown {
   return sql.join(Object.keys(model.columns).map((name) => sql.id(snakeCase(name))))
 }
 
+/** Each row that is read needs the names of all its columns. Only declared names get here, so it stays small. */
+const snakeCased = new Map<string, string>()
+
 function snakeCase(name: string): string {
-  return name.replace(/[A-Z]/g, (capital) => `_${capital.toLowerCase()}`)
+  const known = snakeCased.get(name)
+  if (known !== undefined) return known
+  const converted = name.replace(/[A-Z]/g, (capital) => `_${capital.toLowerCase()}`)
+  snakeCased.set(name, converted)
+  return converted
 }
 
 export function writeValue(model: Described, name: string, value: unknown): unknown {
   const { format } = columnOf(model, name)
   return value === null ? null : format.write(value, `${model.name}.${name}`)
+}
+
+/** The names and values for the database. `undefined` counts as left out, and a timestamp then gets the time. */
+export function storedValues(model: Described, values: object, timestamps: string[]): Map<string, unknown> {
+  const now = new Date()
+  const filled = timestamps.filter((name) => Object.hasOwn(model.columns, name)).map((name) => [name, now] as const)
+  const given = Object.entries(values).filter(([, value]) => value !== undefined)
+  return new Map(
+    [...filled, ...given].map(([name, value]) => [columnName(model, name), writeValue(model, name, value)]),
+  )
 }
 
 export function readValue(model: Described, name: string, value: unknown): unknown {

@@ -3,6 +3,7 @@ import { beforeEach, test } from 'node:test'
 import { id, integer, model } from '../src/index.ts'
 import { addComment, addPost, addUser, createBlogTables } from './blog.ts'
 import { databaseApp, inCommand, ownDatabase, recordStatements, watchStatements } from './database.ts'
+import { idsOf, sentBy } from './helpers.ts'
 import { Post, User } from './types/blog.ts'
 
 class Category extends model('categories', { id: id(), parentId: integer().nullable() }) {
@@ -21,8 +22,6 @@ await client.query(
 beforeEach(async () => {
   await client.query('truncate users, posts, comments, categories restart identity')
 })
-
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
 
 test('loads into a model', async () => {
   await inCommand(app, async () => {
@@ -261,7 +260,6 @@ test('sends what was loaded', async () => {
     const { name } = await addUser({ password: 'secret' })
     const post = await addPost()
     await addComment()
-    const sentBy = (model: object) => JSON.parse(JSON.stringify(model))
 
     const withComments = await Post.query().with('comments').firstOrFail()
     await withComments.loadMissing((p) => p.with('comments', (comments) => comments.with('user')))

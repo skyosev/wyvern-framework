@@ -4,7 +4,7 @@ import { id, integer, model } from '../src/index.ts'
 import type { Json } from '../src/index.ts'
 import { addComment, addPost, addUser, createBlogTables, day } from './blog.ts'
 import { databaseApp, holdAnswer, inCommand, ownDatabase, recordStatements } from './database.ts'
-import { send } from './helpers.ts'
+import { idsOf, send, sentBy } from './helpers.ts'
 import { Post, User } from './types/blog.ts'
 
 class Closing extends model('closings', {
@@ -42,9 +42,6 @@ await client.query(`
 beforeEach(async () => {
   await client.query('truncate users, posts, comments, accounts, closings restart identity')
 })
-
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
-const sentBy = (model: object) => JSON.parse(JSON.stringify(model))
 
 /** User 1 has three posts, user 2 has none, and user 3 has one without a price and a date. */
 async function addUsersWithPosts(): Promise<void> {

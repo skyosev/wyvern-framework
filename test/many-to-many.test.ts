@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test'
 import { db, id, integer, isUniqueViolation, joinTable, model, string, timestamp } from '../src/index.ts'
 import { addPost, addUser, createBlogTables, day } from './blog.ts'
 import { databaseApp, inCommand, ownDatabase, recordStatements } from './database.ts'
-import { errorOf } from './helpers.ts'
+import { errorOf, idsOf, sentBy } from './helpers.ts'
 import { Owner, Pair, Post, Role, roleUser, Tag, User } from './types/blog.ts'
 
 type Level = 'owner' | 'member'
@@ -66,9 +66,6 @@ beforeEach(async () => {
       role_user, post_tag, taggables, silent, memberships, stamped restart identity
   `)
 })
-
-const idsOf = (models: { id: number }[]) => models.map(({ id }) => id)
-const sentBy = (value: object) => JSON.parse(JSON.stringify(value))
 
 /** User 1, and the roles 1 to 3. */
 async function addUserAndRoles(): Promise<User> {
